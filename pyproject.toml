@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hass-intel"
-version = "0.2.3"
+version = "0.2.4"
 description = "Home intelligence: learns from Home Assistant events and proposes automations and improvements"
 requires-python = ">=3.9"
 dependencies = [

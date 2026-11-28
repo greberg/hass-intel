@@ -140,3 +140,59 @@ def test_matching_uses_each_config_once_and_handles_suffixes():
     assert m["automation.lampa_av"] is configs[0] and m["automation.lampa_av_2"] is configs[1]
     assert m["automation.something_else"] is configs[2]
     assert "automation.orphan" not in m
+
+
+def test_sync_registry_collects_automations_from_states(tmp_path):
+    """Regression: automations were read inside the registry loop with stale state values,
+    so every automation got the last state's name/state and id-less ones were missing."""
+    import json
+
+    from hass_intel.collector import Collector
+    from hass_intel.config import Settings
+    from hass_intel.db import Database
+    from hass_intel.ha_client import HAError
+
+    root = ha_config(tmp_path)
+    states = [
+        {"entity_id": "automation.set_extra_air_during_night", "state": "on",
+         "attributes": {"friendly_name": "Set extra air during night", "id": "9e9dcabf30424e82b5b0c15c498cdf98"}},
+        {"entity_id": "automation.tand_utebelysning", "state": "off",          # no id: no registry entry
+         "attributes": {"friendly_name": "Tänd utebelysning"}},
+        {"entity_id": "switch.modbus_extra_luft", "state": "off", "attributes": {"friendly_name": "Extra luft"}},
+        {"entity_id": "sensor.hass_intel_untracked_l3", "state": "0",            # last state, as in the bug
+         "attributes": {"friendly_name": "Hass-intel energi Ospårad effekt L3"}},
+    ]
+    registry = [
+        {"entity_id": "automation.set_extra_air_during_night", "platform": "automation"},
+        {"entity_id": "switch.modbus_extra_luft", "platform": "modbus"},
+        {"entity_id": "sensor.hass_intel_untracked_l3", "platform": "mqtt"},
+    ]
+
+    class WS:
+        async def command(self, type_, **kw):
+            return {
+                "get_states": states, "config/area_registry/list": [], "config/device_registry/list": [],
+                "config/entity_registry/list": registry, "get_config": {"time_zone": "Europe/Stockholm"},
+                "trace/list": [], "system_log/list": [], "lovelace/dashboards/list": [],
+            }.get(type_, {})
+
+    class HA:
+        async def get(self, path):
+            raise HAError(f"GET {path} -> 404: not found")   # YAML-only: the API can't read them
+
+    db = Database(":memory:")
+    settings = Settings(ha_config=str(root))
+    asyncio.run(Collector(settings, db, HA()).sync_registry(WS()))
+
+    autos = {a["entity_id"]: a for a in db.automations()}
+    assert set(autos) == {"automation.set_extra_air_during_night", "automation.tand_utebelysning"}
+    night, outdoor = autos["automation.set_extra_air_during_night"], autos["automation.tand_utebelysning"]
+    assert night["name"] == "Set extra air during night" and night["state"] == "on"
+    assert night["config_id"] == "9e9dcabf30424e82b5b0c15c498cdf98"
+    assert night["config"]["alias"] == "Set extra air during night"
+    assert outdoor["name"] == "Tänd utebelysning" and outdoor["state"] == "off"
+    assert outdoor["config"]["alias"] == "Tänd utebelysning"
+    unmatched = json.loads(db.get_meta("yaml_unmatched"))
+    assert unmatched["entities"] == []
+    assert ("switch.modbus_extra_luft", "automation: Set extra air during night") in [
+        (r, s) for r, srcs in db.refs().items() for s in srcs]

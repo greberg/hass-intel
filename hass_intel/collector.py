@@ -256,6 +256,15 @@ class Collector:
                 "restored": 1 if attrs.get("restored") else 0,
                 "in_states": 1,
             })
+            # From the state, not the registry: automations without `id:` have no registry entry
+            if eid.startswith("automation."):
+                automations.append({
+                    "entity_id": eid,
+                    "name": attrs.get("friendly_name"),
+                    "config_id": attrs.get("id"),
+                    "state": st.get("state"),
+                    "last_triggered": attrs.get("last_triggered"),
+                })
         in_states = {e["entity_id"] for e in entities}
         for eid, reg in registry.items():  # disabled entities have no state
             if eid not in in_states:
@@ -265,14 +274,6 @@ class Collector:
                     "area": areas.get(area_id), "platform": reg.get("platform"), "device": device_name(reg),
                     "disabled_by": reg.get("disabled_by"), "hidden_by": reg.get("hidden_by"),
                     "entity_category": reg.get("entity_category"), "in_states": 0,
-                })
-            if eid.startswith("automation."):
-                automations.append({
-                    "entity_id": eid,
-                    "name": attrs.get("friendly_name"),
-                    "config_id": attrs.get("id"),
-                    "state": st.get("state"),
-                    "last_triggered": attrs.get("last_triggered"),
                 })
         self.db.upsert_entities(entities, replace=True)
 
