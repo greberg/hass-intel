@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from .config import Settings
 from .db import Database
-from .ha_client import HAClient
+from .ha_client import HAClient, HAError
 
 log = logging.getLogger(__name__)
 
@@ -275,12 +275,26 @@ class Collector:
                 })
         self.db.upsert_entities(entities, replace=True)
 
+        denied = no_id = 0
         for a in automations:
-            if a["config_id"]:
-                try:
-                    a["config"] = await self.ha.get(f"/api/config/automation/config/{a['config_id']}")
-                except Exception:  # noqa: BLE001 - YAML-only automations aren't readable
-                    a["config"] = None
+            if not a["config_id"]:
+                no_id += 1  # automations without `id:` can't be read through the API
+                continue
+            try:
+                a["config"] = await self.ha.get(f"/api/config/automation/config/{a['config_id']}")
+            except HAError as exc:
+                a["config"] = None
+                if " -> 401" in str(exc) or " -> 403" in str(exc):
+                    denied += 1
+            except Exception:  # noqa: BLE001
+                a["config"] = None
+        if denied:
+            log.warning(
+                "HA refused to return %d automation configs (401/403): HA_TOKEN must belong to an "
+                "administrator. Automation targets, traces and the error log need admin access.", denied)
+        readable = sum(1 for a in automations if a.get("config"))
+        log.info("Automation configs readable: %d of %d (%d without an id, %d denied, %d not in automations.yaml)",
+                 readable, len(automations), no_id, denied, len(automations) - readable - no_id - denied)
         self.db.replace_automations(automations)
         refs, unreadable = await collect_references(ws, self.ha, states, automations, {e["entity_id"] for e in entities})
         self.db.replace_refs(refs)
@@ -306,7 +320,7 @@ async def collect_references(ws, ha: HAClient, states: list[dict], automations: 
     def add(obj, source: str, exclude: str | None = None) -> None:
         refs.update((e, source) for e in references_in(obj, known) if e != exclude)
 
-    unreadable = 0
+    unreadable = scripts_unreadable = 0
     for a in automations:
         if a.get("config"):
             add(a["config"], f"automation: {a.get('name') or a['entity_id']}", a["entity_id"])
@@ -325,6 +339,7 @@ async def collect_references(ws, ha: HAClient, states: list[dict], automations: 
                 add(await ha.get(f"/api/config/script/config/{eid.split('.', 1)[1]}"), f"script: {name}", eid)
             except Exception:  # noqa: BLE001 - YAML scripts aren't readable through the API
                 unreadable += 1
+                scripts_unreadable += 1
     try:
         dashboards = [None] + [d.get("url_path") for d in await ws.command("lovelace/dashboards/list")]
     except Exception:  # noqa: BLE001
@@ -340,7 +355,8 @@ async def collect_references(ws, ha: HAClient, states: list[dict], automations: 
     except Exception:  # noqa: BLE001
         pass
     if unreadable:
-        log.info("%d automations/scripts are YAML-only; their references can't be read", unreadable)
+        log.info("References unreadable for %d automations and %d scripts (YAML-only or no access)",
+                 unreadable - scripts_unreadable, scripts_unreadable)
     return sorted(refs), unreadable
 
 
