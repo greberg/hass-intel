@@ -40,17 +40,9 @@ Home Assistant ──WebSocket──▶ collector ──▶ SQLite event log
 
 Every push to `main` is tested and built by GitHub Actions for amd64 and arm64, then published as `ghcr.io/greberg/hass-intel`. The image is tagged `latest`, with the version (e.g. `0.2.0`) and with the commit SHA. The server only pulls the image.
 
-### 1. Log in to GHCR once
+The repository is private; the image is public, so the server needs no login.
 
-The repository and the image are private. Create a *classic* token on GitHub (Settings › Developer settings › Personal access tokens) with only `read:packages`, then on the server:
-
-```bash
-docker login ghcr.io -u greberg
-```
-
-Paste the token as the password. Docker remembers it.
-
-### 2. Add the service to your compose file
+### 1. Add the service to your compose file
 
 Paste the block from [`deploy/compose-service.yml`](deploy/compose-service.yml) under `services:`, or use the standalone [`docker-compose.yml`](docker-compose.yml). Fill in `HA_TOKEN`, `INTEL_OLLAMA_MODEL`, `INTEL_WEB_PASSWORD`, `INTEL_PUBLIC_URL` and the MQTT settings. The compose file then holds secrets: run `chmod 600` on it and keep it out of public repositories.
 
@@ -60,9 +52,9 @@ Create the data folder (the container runs as uid 1000):
 sudo mkdir -p ../hass-intel/data && sudo chown 1000:1000 ../hass-intel/data
 ```
 
-The signature library for the energy model is built into the image. To edit it on the server without publishing a new image, put your copy in `../hass-intel/config/signatures.yaml` and keep the config mount. Changes are picked up within a minute.
+The energy model needs your signature library. It isn't in the image, because the image is public and the file describes your home. Put it in `../hass-intel/config/signatures.yaml` (start from [`config/signatures.example.yaml`](config/signatures.example.yaml)) and keep the config mount. Changes are picked up within a minute. Without the file the energy model stays off.
 
-### 3. Start and update
+### 2. Start and update
 
 ```bash
 docker compose pull hass-intel && docker compose up -d hass-intel

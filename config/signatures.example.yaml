@@ -1,0 +1,74 @@
+# Example signature library for the energy model (NILM). Copy it to signatures.yaml,
+# replace the entity ids with your own and describe your appliances. Mount the folder at
+# /app/config in the container; edits are picked up within a minute.
+# Check the entity ids with:  python -m hass_intel energy check
+# Power in W.
+
+# Whole-house power per phase (updated every ~10 s or faster)
+phases:
+  L1: sensor.house_power_l1
+  L2: sensor.house_power_l2
+  L3: sensor.house_power_l3
+
+# Optional: alarm state, used by priors like {alarm: armed_away, weight: 0.2}
+# alarm_entity: alarm_control_panel.home
+
+# Loads with their own meter, subtracted from their phase before step detection
+measured:
+  L1:
+    - sensor.ventilation_power
+  L2:
+    - sensor.heat_pump_power
+  L3: []
+  three_phase:
+    - sensor.ev_charger_power      # counts a third on each phase
+
+detection:
+  min_step_w: 250        # smallest step that counts as an event
+  window_s: 30           # median window before/after a step
+  settle_s: 20           # the new level must hold this long
+  group_window_s: 10     # steps on several phases within this window form one event
+  publish_threshold: 0.7 # above this, the measured step size is published as the power
+
+appliances:
+  - id: dishwasher
+    name: Dishwasher
+    phases: {L2: 2100}
+    tolerance_pct: 10
+    kind: cycle            # heating phases that recur during a programme
+    duration_s: {min: 900, typical: 1500, max: 2400}
+    confidence: confirmed
+    priors:
+      - {hours: [18, 24], weight: 1.5}
+
+  - id: oven
+    name: Oven
+    phases: {L1: 1800}
+    tolerance_pct: 10
+    kind: thermostat       # switches on and off to hold the temperature
+    duration_s: {min: 60, typical: 600, max: 7200}
+    priors:
+      - {hours: [16, 20], weight: 2.0}
+
+  - id: garage_heater
+    name: Garage heater
+    phases: {L2: 500, L3: 500}   # both phases must move together
+    tolerance_pct: 15
+    kind: thermostat
+    duration_s: {min: 60, typical: 600, max: 86400}
+
+  - id: towel_rail
+    name: Towel rail
+    phases: {unknown: 300}       # phase unknown: matched on any single phase
+    tolerance_pct: 15
+    kind: thermostat
+    duration_s: {min: 300, typical: 3600, max: 86400}
+
+  - id: induction_hob
+    name: Induction hob
+    phases: {any_combination: true}  # zones on different phases, no power model
+    tolerance_pct: 25
+    kind: modulating
+    duration_s: {min: 60, typical: 1200, max: 5400}
+    priors:
+      - {hours: [16, 20], weight: 2.0}

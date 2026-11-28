@@ -7,3 +7,6 @@ tests/
 **/__pycache__/
 *.egg-info/
 .pytest_cache/
+# The real signature library describes the home: never bake it into the (public) image;
+# it is mounted at /app/config on the server. Only the example goes in.
+config/signatures.yaml

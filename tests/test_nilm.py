@@ -124,3 +124,9 @@ def test_level_drop_closes_load_without_clean_off_step(sig):
     d.tick(T0 + 130)
     closed = d.drain_closed()
     assert closed and closed[0].reason == "level_drop"
+
+
+def test_example_signatures_load():
+    example = load_signatures(SIG_PATH.parent / "signatures.example.yaml")
+    assert {a.id for a in example.appliances} >= {"dishwasher", "garage_heater", "induction_hob"}
+    assert example.measured["three_phase"] == ["sensor.ev_charger_power"]

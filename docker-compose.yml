@@ -62,7 +62,7 @@ services:
       # INTEL_NOTIFY_SERVICE: notify.mobile_app_your_phone      # optional mobile push
     volumes:
       - hass-intel-data:/data
-      - ./config:/app/config:ro              # signature library, hot-reloaded
+      - ./config:/app/config:ro              # your signatures.yaml (not in the image), hot-reloaded
     logging:
       driver: json-file
       options:

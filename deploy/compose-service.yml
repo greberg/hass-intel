@@ -1,12 +1,11 @@
 # Paste this under `services:` in your existing docker-compose.yml, next to `ollama:`.
 #
-# The image is built by GitHub Actions and published to GHCR (private): log in once with
-#   docker login ghcr.io -u greberg     (password: a classic token with read:packages)
+# The image is built by GitHub Actions and published to GHCR (public, no login needed).
 #
 # Layout (same convention as ../ollama):
 #   <compose dir>/docker-compose.yml
 #   ../hass-intel/data/       <- database + reports (sudo mkdir -p ../hass-intel/data && sudo chown 1000:1000 ../hass-intel/data)
-#   ../hass-intel/config/     <- optional: your signatures.yaml to edit without a new image
+#   ../hass-intel/config/     <- your signatures.yaml for the energy model (not in the image)
 #
 # Update:  docker compose pull hass-intel && docker compose up -d hass-intel
 
@@ -76,8 +75,8 @@
       # INTEL_NOTIFY_SERVICE: notify.mobile_app_your_phone      # optional mobile push
     volumes:
       - ../hass-intel/data:/data
-      # Optional: edit the signature library on the server (hot-reloaded). Without this
-      # mount the copy built into the image is used.
+      # Your signature library for the energy model (hot-reloaded). It isn't part of the
+      # public image; without this mount the energy model stays off.
       - ../hass-intel/config:/app/config:ro
     logging:
       driver: json-file

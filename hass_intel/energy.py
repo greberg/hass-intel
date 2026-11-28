@@ -317,7 +317,8 @@ class EnergyService:
     def _load(self) -> None:
         if not self.path or not self.path.is_file():
             if self.path:
-                log.info("Energy model off: %s not found", self.path)
+                log.info("Energy model off: %s not found. Mount your config folder at /app/config "
+                         "(see config/signatures.example.yaml)", self.path)
             return
         try:
             sig = load_signatures(self.path)

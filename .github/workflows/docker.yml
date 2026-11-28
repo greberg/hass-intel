@@ -42,6 +42,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # The image is public: make sure the home's signature library never ends up in it
+      - name: Check image contents
+        run: |
+          docker buildx build --platform linux/amd64 --load -t hass-intel-check \
+            --cache-from type=gha .
+          docker run --rm --entrypoint sh hass-intel-check -c \
+            'test ! -e /app/config/signatures.yaml && test -e /app/config/signatures.example.yaml \
+             && python -m hass_intel --help >/dev/null && echo "image contents OK"'
       - id: meta
         uses: docker/metadata-action@v5
         with:
