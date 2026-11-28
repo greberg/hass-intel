@@ -147,6 +147,7 @@ All settings are environment variables, documented in the `environment:` block o
 | `INTEL_IGNORE` | – | Extra entity_id globs to ignore |
 | `INTEL_WEB_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Interface for the dashboard |
 | `INTEL_WEB_PASSWORD` | – | Dashboard password (basic auth). Set it whenever the dashboard is reachable from the LAN |
+| `INTEL_HA_CONFIG` | – | HA's config folder, mounted read-only. Needed when automations or scripts are split into folders (`!include_dir_*`) or packages, because HA's API only exposes `automations.yaml`/`scripts.yaml`. `secrets.yaml` is never read |
 | `INTEL_LLM` | `ollama` | `ollama` or `claude` |
 | `OLLAMA_URL` / `INTEL_OLLAMA_MODEL` | `http://localhost:11434` / – | Ollama server and model (required for Ollama) |
 | `INTEL_OLLAMA_NUM_CTX` | `16384` | Context window (prompt + answer). The digest is trimmed to fit, least important data first |

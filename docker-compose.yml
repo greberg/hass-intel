@@ -12,6 +12,11 @@ services:
       # Use an admin user so "Install in HA" and reading automation configs work.
       HA_TOKEN: "replace-with-your-ha-token"
 
+      # HA's config folder (mounted read-only below). Needed when automations/scripts are split
+      # into folders (!include_dir_*) or packages: HA's API only exposes automations.yaml.
+      # secrets.yaml is never read.
+      INTEL_HA_CONFIG: /ha-config
+
       # --- AI backend -------------------------------------------------------
       INTEL_LLM: ollama                    # "ollama" (local) or "claude"
       OLLAMA_URL: http://localhost:11434
@@ -62,6 +67,7 @@ services:
       # INTEL_NOTIFY_SERVICE: notify.mobile_app_your_phone      # optional mobile push
     volumes:
       - hass-intel-data:/data
+      - /path/to/homeassistant/config:/ha-config:ro   # HA's config folder, read-only
       - ./config:/app/config:ro              # your signatures.yaml (not in the image), hot-reloaded
     logging:
       driver: json-file

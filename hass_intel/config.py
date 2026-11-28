@@ -55,6 +55,7 @@ class Settings:
     mqtt_username: str = ""
     mqtt_password: str = ""
     mqtt_discovery_prefix: str = "homeassistant"
+    ha_config: str = ""
 
     @property
     def ha_configured(self) -> bool:
@@ -95,6 +96,7 @@ class Settings:
             mqtt_username=_env("INTEL_MQTT_USERNAME"),
             mqtt_password=_env("INTEL_MQTT_PASSWORD"),
             mqtt_discovery_prefix=_env("INTEL_MQTT_DISCOVERY_PREFIX", "homeassistant"),
+            ha_config=_env("INTEL_HA_CONFIG"),
         )
         if ignore:
             s.ignore = DEFAULT_IGNORE + [p.strip() for p in ignore.split(",") if p.strip()]

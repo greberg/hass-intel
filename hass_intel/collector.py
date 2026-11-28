@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from .config import Settings
 from .db import Database
 from .ha_client import HAClient, HAError
+from .ha_yaml import match_automation, read_ha_config
 
 log = logging.getLogger(__name__)
 
@@ -292,16 +293,42 @@ class Collector:
             log.warning(
                 "HA refused to return %d automation configs (401/403): HA_TOKEN must belong to an "
                 "administrator. Automation targets, traces and the error log need admin access.", denied)
-        readable = sum(1 for a in automations if a.get("config"))
-        log.info("Automation configs readable: %d of %d (%d without an id, %d denied, %d not in automations.yaml)",
-                 readable, len(automations), no_id, denied, len(automations) - readable - no_id - denied)
+        from_api = sum(1 for a in automations if a.get("config"))
+        file_cfg = await self._read_yaml_config()
+        from_files = 0
+        if file_cfg:
+            for a in automations:
+                if not a.get("config"):
+                    match = match_automation(a, file_cfg["automations"])
+                    if match:
+                        a["config"] = match
+                        from_files += 1
+        missing = len(automations) - from_api - from_files
+        log.info("Automation configs: %d of %d from the API, %d from YAML files, %d unreadable%s",
+                 from_api, len(automations), from_files, missing,
+                 "" if file_cfg or not missing else " (set INTEL_HA_CONFIG to read split YAML configs)")
         self.db.replace_automations(automations)
-        refs, unreadable = await collect_references(ws, self.ha, states, automations, {e["entity_id"] for e in entities})
+        refs, unreadable = await collect_references(
+            ws, self.ha, states, automations, {e["entity_id"] for e in entities},
+            (file_cfg or {}).get("scripts") or {},
+        )
         self.db.replace_refs(refs)
         self.db.set_meta("refs_unreadable", str(unreadable))
         log.info("Synced %d entities, %d areas, %d automations, %d references",
                  len(entities), len(areas), len(automations), len(refs))
         await sync_diagnostics(ws, self.db)
+
+    async def _read_yaml_config(self) -> dict | None:
+        if not self.settings.ha_config:
+            return None
+        try:
+            cfg = await asyncio.to_thread(read_ha_config, self.settings.ha_config)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not read HA's YAML config at %s: %s", self.settings.ha_config, exc)
+            return None
+        log.info("Read HA YAML config: %d automations, %d scripts",
+                 len(cfg["automations"]), len(cfg["scripts"]))
+        return cfg
 
 
 _ENTITY_TOKEN = re.compile(r"\b[a-z_]+\.[a-z0-9_]+\b")
@@ -313,7 +340,8 @@ def references_in(obj, known: set[str]) -> set[str]:
 
 
 async def collect_references(ws, ha: HAClient, states: list[dict], automations: list[dict],
-                             known: set[str]) -> list[tuple[str, str]]:
+                             known: set[str], file_scripts: dict[str, dict] | None = None,
+                             ) -> tuple[list[tuple[str, str]], int]:
     """Where each entity is used: automations, scripts, scenes/groups, dashboards, energy."""
     refs: set[tuple[str, str]] = set()
 
@@ -335,8 +363,12 @@ async def collect_references(ws, ha: HAClient, states: list[dict], automations: 
         if isinstance(attrs.get("device_trackers"), list):
             add(attrs["device_trackers"], f"person: {name}", eid)
         if eid.startswith("script."):
+            object_id = eid.split(".", 1)[1]
+            if file_scripts and object_id in file_scripts:
+                add(file_scripts[object_id], f"script: {name}", eid)
+                continue
             try:
-                add(await ha.get(f"/api/config/script/config/{eid.split('.', 1)[1]}"), f"script: {name}", eid)
+                add(await ha.get(f"/api/config/script/config/{object_id}"), f"script: {name}", eid)
             except Exception:  # noqa: BLE001 - YAML scripts aren't readable through the API
                 unreadable += 1
                 scripts_unreadable += 1
