@@ -51,7 +51,10 @@ def test_signatures_load(sig):
     assert set(sig.phases) == {"L1", "L2", "L3"}
     garage = next(a for a in sig.appliances if a.id == "oljeelement_garage")
     assert garage.phases == {"L2": 500, "L3": 500}
-    assert next(a for a in sig.appliances if a.id == "induktionshall").any_combination
+    assert sig.group_members()["induktionshall"] == [
+        "induktion_sektion_1", "induktion_sektion_2", "induktion_sektion_3"]
+    assert {a.id: list(a.phases) for a in sig.appliances if a.group} == {
+        "induktion_sektion_1": ["L1"], "induktion_sektion_2": ["L3"], "induktion_sektion_3": ["L2"]}
     assert next(a for a in sig.appliances if a.id == "handdukstork_2").phase_unknown
     assert HP in sig.measured["L2"]
 

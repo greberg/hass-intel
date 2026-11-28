@@ -92,7 +92,9 @@ def test_on_event_reads_raw_ha_events_and_prime():
 def test_discovery_configs():
     sig = load_signatures(SIG_PATH)
     configs = dict(discovery_configs(sig))
-    assert len(configs) == (len(sig.appliances) + 1) * 3 + 3
+    assert len(configs) == (len(sig.appliances) + len(sig.groups) + 1) * 3 + 3
+    hob = configs["homeassistant/sensor/hass_intel_induktionshall_energy/config"]
+    assert hob["default_entity_id"] == "sensor.induktionshall_energy" and hob["name"] == "Induktionshäll energi"
     energy = configs["homeassistant/sensor/hass_intel_diskmaskin_energy/config"]
     assert energy["default_entity_id"] == "sensor.diskmaskin_energy"
     assert energy["state_class"] == "total_increasing" and energy["unit_of_measurement"] == "kWh"
