@@ -29,7 +29,7 @@ def run_monitor(db, loads, seconds, seed=2):
                 w += hp_kw * 1000
             m.on_state(sig.phases[phase], T0 + t + i * 3, str(round(w)), "W")
         m.tick(T0 + t + 9)
-    for extra in range(1, 12):
+    for extra in range(1, 20):
         m.tick(T0 + seconds + extra * 10)
     return m
 

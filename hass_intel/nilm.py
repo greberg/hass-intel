@@ -36,6 +36,23 @@ MODULATING_FACTOR = 0.4      # likelihood of a no-power-model load relative to "
 # "unknown" has no duration model; this is about the average of an appliance's duration
 # likelihood over its plausible range, so finishing doesn't systematically favour appliances
 UNKNOWN_DURATION_LIKELIHOOD = 0.6
+MODULATION_SHARE = 0.85        # a falling step smaller than this share of the level is a modulation
+
+
+def modulation_factor(a: Appliance | None, modulations: int) -> float:
+    """Evidence from power changes while the load stays on (an induction zone stepping down).
+    Modulating loads become more likely, on/off loads (thermostats, ovens) less likely."""
+    m = min(modulations, 2)
+    if m == 0:
+        return 1.0
+    kind = a.kind if a else "unknown"
+    if kind == "modulating":
+        return 1 + 1.5 * m
+    if kind == "thermostat":
+        return 0.5 ** m
+    if kind == "cycle":
+        return 0.8 ** m
+    return 1.0
 
 
 # -- configuration --------------------------------------------------------------
@@ -46,6 +63,7 @@ class Detection:
     window_s: float = 30
     settle_s: float = 20
     group_window_s: float = 10
+    ramp_window_s: float = 45     # same-phase steps in the same direction within this = one ramp
     publish_threshold: float = 0.7
     unknown_weight: float = 1.0
 
@@ -61,6 +79,7 @@ class Appliance:
     priors: list[dict] = field(default_factory=list)
     confidence: str = "unknown"
     any_combination: bool = False
+    group: str | None = None       # e.g. induction hob sections roll up into one sensor
 
     @property
     def power(self) -> float:
@@ -100,6 +119,14 @@ class Signatures:
     appliances: list[Appliance]
     alarm_entity: str | None = None
     baseline_only: list[str] = field(default_factory=list)
+    groups: dict[str, str] = field(default_factory=dict)   # group id -> display name
+
+    def group_members(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for a in self.appliances:
+            if a.group:
+                out.setdefault(a.group, []).append(a.id)
+        return out
 
     @property
     def watched_entities(self) -> set[str]:
@@ -125,13 +152,18 @@ def load_signatures(path: str | Path) -> Signatures:
             tolerance_pct=float(a.get("tolerance_pct", 10)), kind=str(a.get("kind", "cycle")),
             duration=(float(d.get("min", 60)), float(d.get("typical", 600)), float(d.get("max", 7200))),
             priors=list(a.get("priors") or []), confidence=str(a.get("confidence", "unknown")),
-            any_combination=any_comb,
+            any_combination=any_comb, group=a.get("group"),
         ))
     measured = {str(k): list(v or []) for k, v in (raw.get("measured") or {}).items()}
+    groups = {str(k): str(v) for k, v in (raw.get("groups") or {}).items()}
+    for a in appliances:
+        if a.group and a.group not in groups:
+            groups[a.group] = a.group.replace("_", " ").capitalize()
     return Signatures(
         phases={str(k): str(v) for k, v in (raw.get("phases") or {}).items()},
         measured=measured, detection=det, appliances=appliances,
         alarm_entity=raw.get("alarm_entity"), baseline_only=list(raw.get("baseline_only") or []),
+        groups=groups,
     )
 
 
@@ -154,7 +186,7 @@ class PhaseDetector:
         self.det = det
         self.samples: deque[tuple[float, float]] = deque()
         self.evaluated_until = -math.inf
-        self.refractory_until = -math.inf
+        self.last_step = -math.inf
 
     def add(self, ts: float, value: float) -> list[Step]:
         d = self.det
@@ -171,9 +203,9 @@ class PhaseDetector:
             if tc > ts - d.settle_s:
                 break
             self.evaluated_until = tc
-            if tc < self.refractory_until:
-                continue
-            before = [v for t, v in self.samples if tc - d.window_s <= t < tc]
+            # The "before" level starts at the previous step, so quick successive steps (a hob
+            # ramping up) are each detected without double-counting the earlier one
+            before = [v for t, v in self.samples if max(tc - d.window_s, self.last_step) <= t < tc]
             after = [v for t, v in self.samples if tc <= t <= tc + d.settle_s]
             if len(before) < 2 or len(after) < 2:
                 continue
@@ -189,7 +221,7 @@ class PhaseDetector:
             if delta < 0 and (max(after) > mid or min(before) < mid):
                 continue
             steps.append(Step(self.phase, tc, delta, b, a))
-            self.refractory_until = tc + max(d.window_s, d.settle_s)
+            self.last_step = tc
         return steps
 
 
@@ -212,10 +244,15 @@ class Event:
 
 
 class Grouper:
-    """Steps of the same sign on different phases within group_window_s form one event."""
+    """Steps of the same sign on different phases within group_window_s form one event, and
+    consecutive same-sign steps on one phase within ramp_window_s add up (a ramp)."""
 
-    def __init__(self, group_window_s: float):
+    def __init__(self, group_window_s: float, ramp_window_s: float = 0, report_delay_s: float = 0):
         self.window = group_window_s
+        self.ramp = ramp_window_s
+        # steps reach the grouper report_delay_s after they happened (the settle check), so
+        # wait that long on top of the windows before an event is complete
+        self.delay = report_delay_s
         self.pending: list[Step] = []
 
     def add(self, steps: Iterable[Step]) -> None:
@@ -224,14 +261,19 @@ class Grouper:
 
     def flush(self, now: float) -> list[Event]:
         events = []
-        while self.pending and now - self.pending[0].ts >= self.window:
+        while self.pending and now - self.pending[0].ts >= max(self.window, self.ramp) + self.delay:
             first = self.pending.pop(0)
             deltas = {first.phase: first.delta}
+            last = {first.phase: first.ts}
             rest = []
             for s in self.pending:
                 same_sign = (s.delta > 0) == (first.delta > 0)
-                if s.ts - first.ts <= self.window and same_sign and s.phase not in deltas:
+                if same_sign and s.phase in last and s.ts - last[s.phase] <= self.ramp:
+                    deltas[s.phase] += s.delta
+                    last[s.phase] = s.ts
+                elif same_sign and s.phase not in deltas and s.ts - first.ts <= self.window:
                     deltas[s.phase] = s.delta
+                    last[s.phase] = s.ts
                 else:
                     rest.append(s)
             self.pending = rest
@@ -301,6 +343,19 @@ class ActiveLoad:
     base: dict[str, float]          # unnormalised scores at switch-on
     probs: dict[str, float]
     below_since: float | None = None
+    level: float = 0.0              # current power, follows modulation steps
+    modulations: int = 0
+    level_history: list = field(default_factory=list)   # [(ts, level)] for exact energy
+
+    def __post_init__(self):
+        if not self.level:
+            self.level = self.event.power
+        if not self.level_history:
+            self.level_history = [(self.event.ts, self.level)]
+
+    def set_level(self, ts: float, level: float) -> None:
+        self.level = max(level, 0.0)
+        self.level_history.append((ts, self.level))
 
     @property
     def best(self) -> tuple[str, float]:
@@ -316,11 +371,25 @@ class ClosedLoad:
     deltas: dict[str, float]
     probs: dict[str, float]
     reason: str
+    level_history: list = field(default_factory=list)
 
     @property
     def best(self) -> tuple[str, float]:
         k = max(self.probs, key=self.probs.get)
         return k, self.probs[k]
+
+
+def energy_between(history: list, start: float, end: float) -> float:
+    """kWh of a step-shaped power history [(ts, W), ...] between start and end."""
+    if end <= start or not history:
+        return 0.0
+    total = 0.0
+    for i, (ts, w) in enumerate(history):
+        seg_end = history[i + 1][0] if i + 1 < len(history) else math.inf
+        lo, hi = max(ts, start), min(seg_end, end)
+        if hi > lo:
+            total += w * (hi - lo)
+    return total / 3_600_000
 
 
 class Disaggregator:
@@ -331,7 +400,8 @@ class Disaggregator:
         self.tz = tz
         self.by_id = {a.id: a for a in sig.appliances}
         self.detectors = {p: PhaseDetector(p, sig.detection) for p in sig.phases}
-        self.grouper = Grouper(sig.detection.group_window_s)
+        self.grouper = Grouper(sig.detection.group_window_s, sig.detection.ramp_window_s,
+                               sig.detection.settle_s + 10)
         self.active: list[ActiveLoad] = []
         self.closed: list[ClosedLoad] = []      # drained by the caller
         self.recently_off: dict[str, float] = {}
@@ -358,6 +428,12 @@ class Disaggregator:
         self._refresh(now)
 
     def _switch_on(self, event: Event) -> None:
+        # Back up after a modulation step down (e.g. boost again): same load, not a new one
+        for load in sorted(self.active, key=lambda a: -a.event.ts):
+            if (load.modulations and load.event.phase_set == event.phase_set
+                    and load.level + event.power <= load.event.power * 1.15 + 150):
+                load.set_level(event.ts, load.level + event.power)
+                return
         base = score_event(event, self.sig.appliances, self._hour(event.ts), self.alarm,
                            self.recently_off, self.sig.detection)
         self.active.append(ActiveLoad(self._next_id, event, base, normalize(base)))
@@ -365,26 +441,41 @@ class Disaggregator:
 
     def _switch_off(self, event: Event) -> None:
         size = event.power
+
+        def mismatch(a: ActiveLoad) -> float:  # vs the current level or the original step
+            return min(abs(a.level - size), abs(a.event.power - size))
+
         fits = [
             a for a in self.active
-            if a.event.phase_set == event.phase_set
-            and abs(a.event.power - size) <= max(0.25 * a.event.power, 150)
+            if a.event.phase_set == event.phase_set and mismatch(a) <= max(0.25 * a.level, 150)
         ]
-        if not fits:
-            self.unmatched_off += 1
+        if fits:
+            load = min(fits, key=lambda a: (mismatch(a), -a.event.ts))
+            self._close(load, event.ts, "off_step")
             return
-        load = min(fits, key=lambda a: (abs(a.event.power - size), -a.event.ts))
-        self._close(load, event.ts, "off_step")
+        # A smaller step down while the load keeps running: modulation
+        stepping = [
+            a for a in self.active
+            if a.event.phase_set == event.phase_set and size < MODULATION_SHARE * a.level
+        ]
+        if stepping:
+            load = max(stepping, key=lambda a: a.event.ts)
+            load.set_level(event.ts, load.level - size)
+            load.modulations += 1
+            return
+        self.unmatched_off += 1
 
     def _close(self, load: ActiveLoad, ts: float, reason: str) -> None:
         duration = ts - load.event.ts
         final = {}
         for k, v in load.base.items():
             a = self.by_id.get(k)
-            final[k] = v * (a.duration_likelihood(duration, True) if a else UNKNOWN_DURATION_LIKELIHOOD)
+            final[k] = (v * (a.duration_likelihood(duration, True) if a else UNKNOWN_DURATION_LIKELIHOOD)
+                        * modulation_factor(a, load.modulations))
         probs = normalize(final)
         self.active.remove(load)
-        closed = ClosedLoad(load.id, load.event.ts, ts, dict(load.event.deltas), probs, reason)
+        closed = ClosedLoad(load.id, load.event.ts, ts, dict(load.event.deltas), probs, reason,
+                            list(load.level_history))
         self.closed.append(closed)
         best, p = closed.best
         if best != UNKNOWN and p >= 0.5:
@@ -396,15 +487,19 @@ class Disaggregator:
             scores = {}
             for k, v in load.base.items():
                 a = self.by_id.get(k)
-                scores[k] = v * (a.duration_likelihood(elapsed, False) if a else 1.0)
+                scores[k] = (v * (a.duration_likelihood(elapsed, False) if a else 1.0)
+                             * modulation_factor(a, load.modulations))
             load.probs = normalize(scores)
-            # the load is clearly gone when every phase dropped well below its step size
+            # the load is clearly gone when every phase dropped well below its current level
+            ratio = load.level / load.event.power if load.event.power else 1.0
             gone = all(
-                self.untracked.get(p, 0) < 0.4 * abs(d) for p, d in load.event.deltas.items()
+                self.untracked.get(p, 0) < 0.4 * abs(d) * ratio for p, d in load.event.deltas.items()
             )
             if gone:
                 load.below_since = load.below_since or now
-                if now - load.below_since >= self.sig.detection.settle_s:
+                # wait longer than step detection + grouping, so a real off step closes it first
+                det = self.sig.detection
+                if now - load.below_since >= 2 * det.settle_s + max(det.group_window_s, det.ramp_window_s) + 20:
                     self._close(load, load.below_since, "level_drop")
                     continue
             else:
@@ -424,11 +519,11 @@ class Disaggregator:
             for k, p in load.probs.items():
                 a = self.by_id.get(k)
                 if k == best and p >= thr:
-                    w = load.event.power
+                    w = load.level
                 elif a is not None and not a.any_combination:
-                    w = a.power * p
+                    w = min(a.power, load.level * 1.25) * p
                 else:
-                    w = load.event.power * p
+                    w = load.level * p
                 out[k]["power"] += w
                 out[k]["probability"] = max(out[k]["probability"], p)
         return out

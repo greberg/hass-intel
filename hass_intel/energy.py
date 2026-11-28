@@ -24,13 +24,17 @@ from .config import Settings
 from .db import Database
 from .ha_client import HAClient
 from .nilm import (
-    MAX_INTEGRATION_GAP_S, UNKNOWN, ClosedLoad, Disaggregator, Signatures, load_signatures,
-    untracked_power,
+    MAX_INTEGRATION_GAP_S, UNKNOWN, ClosedLoad, Disaggregator, Signatures, energy_between,
+    load_signatures, untracked_power,
 )
 
 log = logging.getLogger(__name__)
 
 TICK_S = 5
+# Appliance energy is booked per load from its level history, split by the final probabilities
+# when it ends. Long loads get interim bookings so counters keep moving.
+INTERIM_AFTER_S = 900
+INTERIM_LAG_S = 300
 FLUSH_S = 60
 REPUBLISH_S = 300
 STATE_TOPIC = "hass_intel/energy/{id}/state"
@@ -61,6 +65,7 @@ class EnergyMonitor:
         self.pending_daily: Counter = Counter()
         self.last_tick: float | None = None
         self.last_power: dict[str, float] = {}
+        self.booked_until: dict[int, float] = {}
 
     def on_state(self, entity_id: str, ts: float, state, unit: str | None = None) -> None:
         if entity_id == self.sig.alarm_entity:
@@ -105,6 +110,7 @@ class EnergyMonitor:
         self._integrate(now)
         self.dis.tick(now)
         closed = self.dis.drain_closed()
+        self._book_appliance_energy(now, closed)
         if closed:
             self.db.insert_energy_events(event_row(c) for c in closed)
             for c in closed:
@@ -115,16 +121,35 @@ class EnergyMonitor:
         self.last_power = self.powers()
         return closed
 
+    def _add(self, key: str, kwh: float, ts: float) -> None:
+        if kwh > 0:
+            day = datetime.fromtimestamp(ts, self.tz).strftime("%Y-%m-%d")
+            self.totals[key] = self.totals.get(key, 0.0) + kwh
+            self.pending_daily[(day, key)] += kwh
+
     def _integrate(self, now: float) -> None:
+        """Measured quantities (phases, untracked, measured loads): left Riemann per tick."""
         if self.last_tick is not None:
             dt = min(max(now - self.last_tick, 0), MAX_INTEGRATION_GAP_S)
-            day = datetime.fromtimestamp(now, self.tz).strftime("%Y-%m-%d")
             for key, watts in self.last_power.items():
-                kwh = watts * dt / 3_600_000
-                if kwh > 0:
-                    self.totals[key] = self.totals.get(key, 0.0) + kwh
-                    self.pending_daily[(day, key)] += kwh
+                if not key.startswith("appliance:"):
+                    self._add(key, watts * dt / 3_600_000, now)
         self.last_tick = now
+
+    def _book(self, load_id: int, history: list, probs: dict[str, float], start: float, end: float) -> None:
+        kwh = energy_between(history, start, end)
+        for aid, p in probs.items():
+            self._add(f"appliance:{aid}", kwh * p, end)
+        self.booked_until[load_id] = end
+
+    def _book_appliance_energy(self, now: float, closed: list[ClosedLoad]) -> None:
+        for c in closed:
+            self._book(c.id, c.level_history, c.probs, self.booked_until.pop(c.id, c.start), c.end)
+            self.booked_until.pop(c.id, None)
+        for load in self.dis.active:
+            since = self.booked_until.get(load.id, load.event.ts)
+            if now - since > INTERIM_AFTER_S:
+                self._book(load.id, load.level_history, load.probs, since, now - INTERIM_LAG_S)
 
     def flush(self) -> None:
         self.db.add_energy_daily(dict(self.pending_daily))
@@ -141,6 +166,15 @@ class EnergyMonitor:
                 "id": aid, "name": a.name if a else "Okänd last",
                 "power": round(st["power"]), "probability": round(st["probability"], 2),
                 "energy": round(self.totals.get(f"appliance:{aid}", 0.0), 3),
+            })
+        by_id = {a["id"]: a for a in appliances}
+        for gid, members in self.sig.group_members().items():
+            rows = [by_id[m] for m in members if m in by_id]
+            appliances.append({
+                "id": gid, "name": self.sig.groups.get(gid, gid), "group": True, "members": members,
+                "power": round(sum(r["power"] for r in rows)),
+                "probability": max((r["probability"] for r in rows), default=0.0),
+                "energy": round(sum(self.totals.get(f"appliance:{m}", 0.0) for m in members), 3),
             })
         active = [{
             "since": load.event.ts, "deltas": {p: round(v) for p, v in load.event.deltas.items()},
@@ -180,8 +214,8 @@ def discovery_configs(sig: Signatures, prefix: str = "homeassistant") -> list[tu
     """MQTT discovery messages: power, probability and energy per appliance, untracked per phase."""
     configs = []
     avail = {"availability_topic": AVAILABILITY_TOPIC, "device": DEVICE}
-    for a in sig.appliances + [None]:
-        aid, name = (a.id, a.name) if a else (UNKNOWN, "Okänd last")
+    items = [(a.id, a.name) for a in sig.appliances] + list(sig.groups.items()) + [(UNKNOWN, "Okänd last")]
+    for aid, name in items:
         state_topic = STATE_TOPIC.format(id=aid)
         for kind, extra in (
             ("power", {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"}),
@@ -263,6 +297,7 @@ class RestPublisher:
     def __init__(self, ha: HAClient, sig: Signatures):
         self.ha = ha
         self.names = {a.id: a.name for a in sig.appliances}
+        self.names.update(sig.groups)
         self.names[UNKNOWN] = "Okänd last"
 
     async def run(self) -> None:
@@ -444,6 +479,17 @@ def energy_digest(db: Database, start: float, end: float, tz: tzinfo, sig: Signa
             "typical_hours": [h for h, _ in hours.most_common(3)],
             "avg_confidence": round(sum(e["best_prob"] for e in evs) / len(evs), 2) if evs else None,
         })
+    if sig:
+        by_id = {a["id"]: a for a in appliances}
+        for gid, members in sig.group_members().items():
+            rows = [by_id[m] for m in members if m in by_id]
+            if rows:
+                appliances.append({
+                    "id": gid, "name": sig.groups.get(gid, gid), "group": True,
+                    "kwh": round(sum(r["kwh"] for r in rows), 2),
+                    "kwh_per_day": round(sum(r["kwh"] for r in rows) / days, 2),
+                    "runs": sum(r["runs"] for r in rows), "members": [r["id"] for r in rows],
+                })
     appliances.sort(key=lambda a: -a["kwh"])
 
     phases = {}
@@ -538,7 +584,8 @@ def render_energy(section: dict | None, markdown: bool = False) -> str:
             extra.append("usually " + ", ".join(f"{h:02d}" for h in a["typical_hours"]))
         if a.get("avg_confidence") is not None:
             extra.append(f"confidence {int(a['avg_confidence'] * 100)}%")
-        lines.append(f"{b}{a['name']}: {a['kwh']} kWh ({a['kwh_per_day']}/day)" + (f" — {', '.join(extra)}" if extra else ""))
+        label = f"{a['name']} (sum of {', '.join(a['members'])})" if a.get("group") else a["name"]
+        lines.append(f"{b}{label}: {a['kwh']} kWh ({a['kwh_per_day']}/day)" + (f" — {', '.join(extra)}" if extra else ""))
     if section.get("phases"):
         lines += ["", "Phases: " + ", ".join(
             f"{p} {v['kwh']} kWh (untracked {v['untracked_kwh']}"

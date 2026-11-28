@@ -38,7 +38,7 @@ def simulate(sig, loads, seconds, seed=1, heat_pump=True):
             values[sig.phases[phase]] = w
             d.add_sample(phase, ts, untracked_power(phase, values, sig))
         d.tick(T0 + t + 9)
-    for extra in range(1, 12):  # let pending steps flush
+    for extra in range(1, 20):  # let pending steps flush
         d.tick(T0 + seconds + extra * 10)
     return d.drain_closed(), d
 
@@ -122,11 +122,14 @@ def test_level_drop_closes_load_without_clean_off_step(sig):
     d.untracked["L1"] = 100
     d.tick(T0 + 100)
     d.tick(T0 + 130)
+    assert not d.drain_closed()          # waits for a possible off step still being grouped
+    d.tick(T0 + 220)
     closed = d.drain_closed()
-    assert closed and closed[0].reason == "level_drop"
+    assert closed and closed[0].reason == "level_drop" and closed[0].end == T0 + 100
 
 
 def test_example_signatures_load():
     example = load_signatures(SIG_PATH.parent / "signatures.example.yaml")
-    assert {a.id for a in example.appliances} >= {"dishwasher", "garage_heater", "induction_hob"}
+    assert {a.id for a in example.appliances} >= {"dishwasher", "garage_heater", "induction_section_1"}
+    assert example.group_members() == {"induction_hob": ["induction_section_1", "induction_section_2"]}
     assert example.measured["three_phase"] == ["sensor.ev_charger_power"]

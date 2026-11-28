@@ -64,11 +64,28 @@ appliances:
     kind: thermostat
     duration_s: {min: 300, typical: 3600, max: 86400}
 
-  - id: induction_hob
-    name: Induction hob
-    phases: {any_combination: true}  # zones on different phases, no power model
+  # An induction hob usually puts each section on its own phase. Model each section as a
+  # modulating single-phase appliance; "group" adds a combined sensor for the whole hob.
+  - id: induction_section_1
+    name: Induction section 1
+    group: induction_hob
+    phases: {L1: 2000}
     tolerance_pct: 25
-    kind: modulating
-    duration_s: {min: 60, typical: 1200, max: 5400}
+    kind: modulating       # power steps down/up while on: evidence against on/off loads
+    duration_s: {min: 30, typical: 300, max: 3600}
     priors:
       - {hours: [16, 20], weight: 2.0}
+
+  - id: induction_section_2
+    name: Induction section 2
+    group: induction_hob
+    phases: {L2: 2600}
+    tolerance_pct: 25
+    kind: modulating
+    duration_s: {min: 30, typical: 300, max: 3600}
+    priors:
+      - {hours: [16, 20], weight: 2.0}
+
+# Display names for groups (optional)
+groups:
+  induction_hob: Induction hob
