@@ -115,3 +115,28 @@ def test_file_scripts_are_used_for_references(tmp_path):
     known = {"scene.good_night", "script.godnatt"}
     refs, unreadable = asyncio.run(collect_references(WS(), HA(), states, [], known, cfg["scripts"]))
     assert ("scene.good_night", "script: Godnatt") in refs and unreadable == 0
+
+
+def test_sources_are_recorded(tmp_path):
+    cfg = read_ha_config(ha_config(tmp_path))
+    src = {a["alias"]: a["_source"] for a in cfg["automations"]}
+    assert src["Set extra air during night"] == "automatiseringar/ventilation/natt.yaml"
+    assert src["Tänd utebelysning"] == "automatiseringar/belysning/kväll.yaml"
+    assert src["Poolpump natt"] == "package pool"
+    assert cfg["scripts"]["godnatt"]["_source"] == "skript/sova.yaml"
+
+
+def test_matching_uses_each_config_once_and_handles_suffixes():
+    from hass_intel.ha_yaml import match_automations
+
+    configs = [{"alias": "Lampa av"}, {"alias": "Lampa av"}, {"alias": "Renamed later", "id": "r1"}]
+    entities = [
+        {"entity_id": "automation.lampa_av", "name": "Lampa av"},
+        {"entity_id": "automation.lampa_av_2", "name": "Lampa av"},
+        {"entity_id": "automation.something_else", "name": "New UI name", "config_id": "r1"},
+        {"entity_id": "automation.orphan", "name": "Orphan"},
+    ]
+    m = match_automations(entities, configs)
+    assert m["automation.lampa_av"] is configs[0] and m["automation.lampa_av_2"] is configs[1]
+    assert m["automation.something_else"] is configs[2]
+    assert "automation.orphan" not in m

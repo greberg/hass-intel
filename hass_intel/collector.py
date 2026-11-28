@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from .config import Settings
 from .db import Database
 from .ha_client import HAClient, HAError
-from .ha_yaml import match_automation, read_ha_config
+from .ha_yaml import SOURCE_KEY, match_automations, read_ha_config
 
 log = logging.getLogger(__name__)
 
@@ -297,12 +297,29 @@ class Collector:
         file_cfg = await self._read_yaml_config()
         from_files = 0
         if file_cfg:
-            for a in automations:
-                if not a.get("config"):
-                    match = match_automation(a, file_cfg["automations"])
-                    if match:
-                        a["config"] = match
-                        from_files += 1
+            pending = [a for a in automations if not a.get("config")]
+            api_ids = {str(a["config_id"]) for a in automations if a.get("config")}
+            candidates = [c for c in file_cfg["automations"] if str(c.get("id")) not in api_ids or c.get("id") is None]
+            matches = match_automations(pending, candidates)
+            for a in pending:
+                if a["entity_id"] in matches:
+                    a["config"] = matches[a["entity_id"]]
+                    from_files += 1
+            matched = {id(c) for c in matches.values()}
+            unmatched_entities = [
+                {"entity_id": a["entity_id"], "name": a.get("name"), "id": a.get("config_id"), "state": a.get("state")}
+                for a in automations if not a.get("config")
+            ]
+            unmatched_configs = [
+                {"alias": c.get("alias"), "id": c.get("id"), "source": c.get(SOURCE_KEY)}
+                for c in candidates if id(c) not in matched
+            ]
+            self.db.set_meta("yaml_unmatched", json.dumps(
+                {"entities": unmatched_entities, "configs": unmatched_configs}, ensure_ascii=False, default=str))
+            if unmatched_entities or unmatched_configs:
+                log.info("YAML matching: %d automation entities without a config, %d YAML automations without "
+                         "an entity (details: python -m hass_intel automations --unmatched)",
+                         len(unmatched_entities), len(unmatched_configs))
         missing = len(automations) - from_api - from_files
         log.info("Automation configs: %d of %d from the API, %d from YAML files, %d unreadable%s",
                  from_api, len(automations), from_files, missing,

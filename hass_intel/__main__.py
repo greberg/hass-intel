@@ -141,11 +141,32 @@ async def cmd_automations(settings: Settings, db: Database, args) -> None:
         async with aiohttp.ClientSession() as session:
             async with HAClient(settings.ha_url, settings.ha_token, session).websocket() as ws:
                 await sync_diagnostics(ws, db)
+    if args.unmatched:
+        print_unmatched(db)
+        return
     end = time.time()
     start = end - (args.days or settings.lookback_days) * DAY
     digest = build_digest(db, start, end, resolve_tz(db, settings.timezone), settings.ignore,
                           settings.energy_signatures)
     print(render_automations(digest))
+
+
+def print_unmatched(db: Database) -> None:
+    raw = db.get_meta("yaml_unmatched")
+    if not raw:
+        print("No YAML matching data yet (needs INTEL_HA_CONFIG and one registry sync).")
+        return
+    data = json.loads(raw)
+    print(f"Automation entities in HA without a YAML config ({len(data['entities'])}):")
+    for e in data["entities"]:
+        print(f"  {e.get('name') or '?'} ({e['entity_id']})  id={e.get('id') or '—'}  state={e.get('state')}")
+    print(f"\nYAML automations without an entity in HA ({len(data['configs'])}):")
+    ids = [c.get("id") for c in data["configs"] if c.get("id") is not None]
+    for c in data["configs"]:
+        dup = "  ← duplicate id" if c.get("id") is not None and ids.count(c["id"]) > 1 else ""
+        print(f"  {c.get('alias') or '(no alias)'}  id={c.get('id') or '—'}  {c.get('source') or ''}{dup}")
+    print("\nTypical causes: renamed in the UI (alias no longer matches), duplicate ids (HA loads only one),"
+          "\ninvalid configs (see HA's log), or automations HA hasn't loaded since the files changed.")
 
 
 async def cmd_cleanup(settings: Settings, db: Database, args) -> None:
@@ -236,6 +257,7 @@ def main() -> None:
     p = sub.add_parser("automations", help="print automations, the entities they control and errors")
     p.add_argument("--days", type=int)
     p.add_argument("--refresh", action="store_true", help="fetch latest traces and error log from HA first")
+    p.add_argument("--unmatched", action="store_true", help="list automations HA and the YAML files disagree on")
     p = sub.add_parser("cleanup", help="list orphaned, dead, unused and noisy entities")
     p.add_argument("--days", type=int, help="observation window (default INTEL_LOOKBACK_DAYS)")
     p.add_argument("--refresh", action="store_true", help="re-sync entities and references from HA first")

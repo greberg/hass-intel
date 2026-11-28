@@ -65,10 +65,30 @@ def _child(loader: _Loader, path: Path):
     if path.name == "secrets.yaml":
         return None
     try:
-        return load_yaml(path, loader.root, loader.depth + 1)
+        data = load_yaml(path, loader.root, loader.depth + 1)
     except (OSError, yaml.YAMLError, ValueError) as exc:
         log.warning("Skipping %s: %s", path, exc)
         return None
+    # Remember which file each automation/script came from, for diagnostics
+    try:
+        source = str(path.relative_to(loader.root))
+    except ValueError:
+        source = str(path)
+    for item in (data if isinstance(data, list) else [data]):
+        if isinstance(item, dict) and SOURCE_KEY not in item and _looks_like_config(item):
+            item[SOURCE_KEY] = source
+    if isinstance(data, dict) and not _looks_like_config(data):  # named scripts: {object_id: config}
+        for value in data.values():
+            if isinstance(value, dict) and SOURCE_KEY not in value and _looks_like_config(value):
+                value[SOURCE_KEY] = source
+    return data
+
+
+SOURCE_KEY = "_source"
+
+
+def _looks_like_config(d: dict) -> bool:
+    return any(k in d for k in ("alias", "trigger", "triggers", "action", "actions", "sequence", "use_blueprint"))
 
 
 def _include(loader, node):
@@ -142,20 +162,25 @@ def read_ha_config(config_dir: str | Path) -> dict:
     if not main.is_file():
         raise FileNotFoundError(f"{main} not found")
     config = load_yaml(main, root) or {}
-    blocks = [config]
+    blocks = [("configuration.yaml", config)]
     packages = (config.get("homeassistant") or {}).get("packages") if isinstance(config.get("homeassistant"), dict) else None
     if isinstance(packages, dict):
-        blocks += [p for p in packages.values() if isinstance(p, dict)]
+        blocks += [(f"package {name}", p) for name, p in packages.items() if isinstance(p, dict)]
     automations: list[dict] = []
     scripts: dict[str, dict] = {}
-    for block in blocks:
+    for origin, block in blocks:
         for key, value in block.items():
             if not isinstance(key, str):
                 continue
             if key == "automation" or key.startswith("automation "):
-                automations.extend(_as_list(value))
+                for item in _as_list(value):
+                    item.setdefault(SOURCE_KEY, origin)
+                    automations.append(item)
             elif (key == "script" or key.startswith("script ")) and isinstance(value, dict):
-                scripts.update({k: v for k, v in value.items() if isinstance(v, dict)})
+                for k, v in value.items():
+                    if isinstance(v, dict):
+                        v.setdefault(SOURCE_KEY, origin)
+                        scripts[k] = v
     return {"automations": automations, "scripts": scripts}
 
 
@@ -166,19 +191,34 @@ def slugify(text: str) -> str:
 
 
 def match_automation(entity: dict, configs: list[dict]) -> dict | None:
-    """Find the YAML config for an automation entity: by id, then alias, then entity id slug."""
-    cid = entity.get("config_id")
-    if cid is not None:
-        for c in configs:
-            if c.get("id") is not None and str(c["id"]) == str(cid):
-                return c
-    name = entity.get("name")
-    if name:
-        for c in configs:
-            if c.get("alias") == name:
-                return c
-    object_id = entity["entity_id"].split(".", 1)[1]
-    for c in configs:
-        if c.get("alias") and slugify(c["alias"]) == object_id:
-            return c
-    return None
+    """Find the YAML config for one automation entity (see match_automations)."""
+    return match_automations([entity], configs).get(entity["entity_id"])
+
+
+def match_automations(entities: list[dict], configs: list[dict]) -> dict[str, dict]:
+    """entity_id -> YAML config. Passes from most to least certain, each config used once:
+    id, alias = friendly name, alias slug = object id, alias slug = object id without a
+    numeric suffix (HA appends _2, _3 for duplicate aliases)."""
+    out: dict[str, dict] = {}
+    used: set[int] = set()
+
+    def take(pred) -> None:
+        for e in entities:
+            if e["entity_id"] in out:
+                continue
+            for i, c in enumerate(configs):
+                if i not in used and pred(e, c):
+                    out[e["entity_id"]] = c
+                    used.add(i)
+                    break
+
+    def object_id(e):
+        return e["entity_id"].split(".", 1)[1]
+
+    take(lambda e, c: e.get("config_id") is not None and c.get("id") is not None
+         and str(c["id"]) == str(e["config_id"]))
+    take(lambda e, c: bool(e.get("name")) and c.get("alias") == e["name"] and c.get("id") is None)
+    take(lambda e, c: bool(e.get("name")) and c.get("alias") == e["name"])
+    take(lambda e, c: bool(c.get("alias")) and slugify(c["alias"]) == object_id(e))
+    take(lambda e, c: bool(c.get("alias")) and slugify(c["alias"]) == re.sub(r"_\d+$", "", object_id(e)))
+    return out
