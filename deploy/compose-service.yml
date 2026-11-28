@@ -1,0 +1,86 @@
+# Paste this under `services:` in your existing docker-compose.yml, next to `ollama:`.
+#
+# The image is built by GitHub Actions and published to GHCR (private): log in once with
+#   docker login ghcr.io -u greberg     (password: a classic token with read:packages)
+#
+# Layout (same convention as ../ollama):
+#   <compose dir>/docker-compose.yml
+#   ../hass-intel/data/       <- database + reports (sudo mkdir -p ../hass-intel/data && sudo chown 1000:1000 ../hass-intel/data)
+#   ../hass-intel/config/     <- optional: your signatures.yaml to edit without a new image
+#
+# Update:  docker compose pull hass-intel && docker compose up -d hass-intel
+
+  hass-intel:
+    image: ghcr.io/greberg/hass-intel:latest   # or pin a version, e.g. :0.2.0
+    container_name: hass-intel
+    restart: always
+    # Host networking: reach HA on localhost:8123 and Ollama on localhost:11434,
+    # dashboard on port 8099 of the server
+    network_mode: host
+    depends_on:
+      - ollama
+    environment:
+      # --- Home Assistant -------------------------------------------------
+      HA_URL: http://localhost:8123
+      # Long-lived access token (HA profile -> Security -> Long-lived access tokens).
+      # Use an admin user so "Install in HA" and reading automation configs work.
+      HA_TOKEN: "replace-with-your-ha-token"
+
+      # --- AI backend -------------------------------------------------------
+      INTEL_LLM: ollama                    # "ollama" (local) or "claude"
+      OLLAMA_URL: http://localhost:11434   # the ollama service publishes 11434 on the host
+      INTEL_OLLAMA_MODEL: "replace-with-your-model"   # e.g. qwen3:14b - see `ollama list`
+      # Context window for the analysis (prompt + answer). The digest is trimmed automatically
+      # to fit. If this differs from the server's OLLAMA_CONTEXT_LENGTH (8192), or the model
+      # differs from Frigate's, Ollama reloads models around the daily run and Frigate's
+      # requests wait until the analysis is done. For zero impact on Frigate, use Frigate's
+      # model here and set this to "8192" (at the cost of a more heavily trimmed digest).
+      INTEL_OLLAMA_NUM_CTX: "16384"
+      INTEL_OLLAMA_TIMEOUT: "3600"         # seconds; prompt processing on an iGPU is slow
+      INTEL_OLLAMA_NUM_PREDICT: "6144"     # max answer tokens; the prompt gets NUM_CTX minus this
+      # "false" turns off hidden reasoning on thinking models (qwen3, deepseek-r1, gpt-oss...).
+      # Unset = model default; if a thinking model runs out of room it's retried with "false".
+      # INTEL_OLLAMA_THINK: "false"
+      # INTEL_OLLAMA_KEEP_ALIVE: "24h"     # unset = use the server's OLLAMA_KEEP_ALIVE
+      # Only used with INTEL_LLM: claude
+      # ANTHROPIC_API_KEY: "sk-ant-..."
+      # INTEL_MODEL: claude-opus-5-5
+      # INTEL_EFFORT: high
+
+      # --- Analysis ---------------------------------------------------------
+      # Daily run (HA's time zone). Early morning keeps the shared Ollama free for Frigate when
+      # most camera events happen; the report and notification are ready before you wake up.
+      INTEL_ANALYSIS_TIME: "04:00"
+      INTEL_LOOKBACK_DAYS: "14"
+      INTEL_BACKFILL_DAYS: "10"        # history imported from the logbook on first start
+      INTEL_RETENTION_DAYS: "90"
+      INTEL_SENSOR_THROTTLE: "300"     # store numeric sensors at most every N seconds
+      # INTEL_TIMEZONE: Europe/Stockholm   # defaults to HA's configured time zone
+      # INTEL_IGNORE: "sensor.*_rssi,sensor.*_linkquality"
+
+      # --- Energy model (per-appliance disaggregation) ----------------------
+      # Signature library; edits are picked up within a minute (mounted below). "" = off
+      INTEL_ENERGY_SIGNATURES: /app/config/signatures.yaml
+      # How to publish sensor.<appliance>_power/_probability/_energy: auto = MQTT when
+      # INTEL_MQTT_HOST is set, otherwise HA's REST API (entities without unique_id)
+      INTEL_ENERGY_PUBLISH: auto
+      INTEL_MQTT_HOST: localhost
+      INTEL_MQTT_PORT: "1883"
+      INTEL_MQTT_USERNAME: "replace-with-mqtt-user"
+      INTEL_MQTT_PASSWORD: "replace-with-mqtt-password"
+
+      # --- Output -----------------------------------------------------------
+      INTEL_WEB_PORT: "8099"
+      INTEL_WEB_PASSWORD: "replace-with-a-dashboard-password"   # basic auth, any username
+      INTEL_PUBLIC_URL: http://your-server.local:8099           # link used in notifications
+      # INTEL_NOTIFY_SERVICE: notify.mobile_app_your_phone      # optional mobile push
+    volumes:
+      - ../hass-intel/data:/data
+      # Optional: edit the signature library on the server (hot-reloaded). Without this
+      # mount the copy built into the image is used.
+      - ../hass-intel/config:/app/config:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

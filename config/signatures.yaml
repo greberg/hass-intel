@@ -1,0 +1,131 @@
+# Signaturbibliotek för energidisaggregering i hass-intel.
+# Effekter i W. Entitets-ID:n markerade TODO behöver verifieras mot HA.
+
+phases:
+  L1: sensor.currently_l1   # TODO verifiera
+  L2: sensor.currently_l2   # TODO verifiera
+  L3: sensor.currently_l3   # TODO verifiera
+
+# Larmet används för priors per larmläge, t.ex. i en apparat:
+#   priors:
+#     - {alarm: armed_away, weight: 0.2}   # osannolikt när ingen är hemma
+alarm_entity: alarm_control_panel.ha_alarm
+
+# Mätta laster som dras bort från respektive fas innan stegdetektering.
+measured:
+  L1:
+    - sensor.cirkulationspump_pool_effekt          # TODO verifiera
+    - sensor.ftx_power
+    - sensor.speldator_power                       # testplugg, TODO verifiera
+  L2:
+    - sensor.sparsnas_energy_consumption_momentary # värmepumpen
+    - sensor.varmvattenberedare_attefall_power     # TODO verifiera
+  L3:
+    - sensor.golvvarme_attefallshus_aktuell_forbrukning  # TODO verifiera
+    - sensor.varmvattenberedare_hus_effekt               # TODO verifiera
+    - sensor.outdoor_night_lights_power
+  three_phase:
+    - sensor.bmw_laddning_power                    # TODO verifiera
+    - sensor.volvo_laddning_power                  # TODO verifiera
+
+detection:
+  min_step_w: 250        # minsta steg som räknas som händelse
+  window_s: 30           # medianfönster före/efter steg
+  settle_s: 20           # steget måste hålla i sig så här länge
+  group_window_s: 10     # steg på flera faser inom detta grupperas
+  publish_threshold: 0.7 # över detta används uppmätt stegstorlek som effekt
+
+appliances:
+  - id: diskmaskin
+    name: Diskmaskin
+    phases: {L2: 2100}
+    tolerance_pct: 10
+    kind: cycle            # värmefaser som återkommer under ett program
+    duration_s: {min: 900, typical: 1500, max: 2400}   # per värmefas
+    confidence: confirmed
+    priors:
+      - {hours: [18, 24], weight: 1.5}
+      - {hours: [0, 6], weight: 1.3}
+
+  - id: tvattmaskin
+    name: Tvättmaskin
+    phases: {L2: 1900}
+    tolerance_pct: 15
+    kind: cycle
+    duration_s: {min: 600, typical: 1200, max: 2400}
+    confidence: probable   # mät med testpluggen
+    priors:
+      - {hours: [0, 6], weight: 1.3}
+
+  - id: angugn
+    name: Ångugn
+    phases: {L2: 2800}
+    tolerance_pct: 10
+    kind: thermostat       # slår av och på för att hålla temperaturen
+    duration_s: {min: 60, typical: 600, max: 7200}
+    confidence: confirmed
+    priors:
+      - {hours: [11, 13], weight: 1.5}
+      - {hours: [16, 20], weight: 2.0}
+
+  - id: mikro_ugn
+    name: Mikro/ugn
+    phases: {L1: 1800}
+    tolerance_pct: 10
+    kind: thermostat
+    duration_s: {min: 30, typical: 300, max: 5400}
+    confidence: confirmed
+    priors:
+      - {hours: [6, 9], weight: 1.5}
+      - {hours: [16, 20], weight: 1.5}
+
+  - id: oljeelement_poolhus
+    name: Oljeelement poolhus
+    phases: {L1: 700}
+    tolerance_pct: 12
+    kind: thermostat
+    duration_s: {min: 60, typical: 600, max: 86400}
+    confidence: confirmed
+
+  - id: oljeelement_garage
+    name: Oljeelement garage
+    phases: {L2: 500, L3: 500}   # båda faserna måste röra sig samtidigt
+    tolerance_pct: 15
+    kind: thermostat
+    duration_s: {min: 60, typical: 600, max: 86400}
+    confidence: confirmed
+
+  - id: handdukstork_master
+    name: Handdukstork master-WC
+    phases: {L1: 300}
+    tolerance_pct: 15
+    kind: thermostat
+    duration_s: {min: 300, typical: 3600, max: 86400}
+    confidence: confirmed
+
+  - id: handdukstork_2
+    name: Handdukstork 2
+    phases: {unknown: 300}       # fas okänd: matchas mot alla faser tills den är bekräftad
+    tolerance_pct: 15
+    kind: thermostat
+    duration_s: {min: 300, typical: 3600, max: 86400}
+    confidence: unknown
+
+  - id: induktionshall
+    name: Induktionshäll
+    phases: {any_combination: true}  # zonerna fördelas på olika faser
+    tolerance_pct: 25
+    kind: modulating
+    duration_s: {min: 60, typical: 1200, max: 5400}
+    confidence: confirmed
+    priors:
+      - {hours: [16, 20], weight: 2.0}
+    notes: Svår att särskilja; överväg en Shelly Pro 3EM på gruppen i stället.
+
+# Laster som inte ska modelleras som händelser, utan ligga kvar i grundlasten.
+baseline_only:
+  - Inomhusbelysning (ca 250 W L1, spåra hellre med Powercalc)
+  - Kyl och frys
+  - Rack med kameror och PoE (89 W, redan mätt)
+  - Server (43 W, redan mätt)
+  - Standby och laddare

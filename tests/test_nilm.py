@@ -1,0 +1,126 @@
+import random
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from hass_intel.nilm import (
+    UNKNOWN, Disaggregator, Event, Grouper, PhaseDetector, Step, load_signatures, untracked_power,
+)
+
+TZ = ZoneInfo("Europe/Stockholm")
+SIG_PATH = Path(__file__).resolve().parent.parent / "config" / "signatures.yaml"
+T0 = datetime(2026, 11, 20, 18, 0, tzinfo=TZ).timestamp()   # 18:00 local
+HP = "sensor.sparsnas_energy_consumption_momentary"
+
+
+@pytest.fixture(scope="module")
+def sig():
+    return load_signatures(SIG_PATH)
+
+
+def simulate(sig, loads, seconds, seed=1, heat_pump=True):
+    """loads: list of (start_s, end_s, {phase: W}). Returns closed loads and the disaggregator."""
+    rnd = random.Random(seed)
+    d = Disaggregator(sig, TZ)
+    base = {"L1": 420, "L2": 280, "L3": 140}
+    values = {}
+    for t in range(0, seconds, 10):
+        hp = (1100 + 400 * ((t // 600) % 2) + rnd.uniform(-60, 60)) if heat_pump else 0.0
+        values[HP] = hp
+        for i, phase in enumerate(("L1", "L2", "L3")):
+            ts = T0 + t + i * 3            # phases report a few seconds apart
+            w = base[phase] + rnd.uniform(-30, 30)
+            w += sum(p.get(phase, 0) for s, e, p in loads if s <= t < e)
+            if phase == "L2":
+                w += hp
+            values[sig.phases[phase]] = w
+            d.add_sample(phase, ts, untracked_power(phase, values, sig))
+        d.tick(T0 + t + 9)
+    for extra in range(1, 12):  # let pending steps flush
+        d.tick(T0 + seconds + extra * 10)
+    return d.drain_closed(), d
+
+
+def best(closed_load):
+    return closed_load.best
+
+
+def test_signatures_load(sig):
+    assert set(sig.phases) == {"L1", "L2", "L3"}
+    garage = next(a for a in sig.appliances if a.id == "oljeelement_garage")
+    assert garage.phases == {"L2": 500, "L3": 500}
+    assert next(a for a in sig.appliances if a.id == "induktionshall").any_combination
+    assert next(a for a in sig.appliances if a.id == "handdukstork_2").phase_unknown
+    assert HP in sig.measured["L2"]
+
+
+def test_step_detector_finds_lasting_steps_only():
+    from hass_intel.nilm import Detection
+    det = PhaseDetector("L2", Detection())
+    series = [300] * 10 + [2400] * 10 + [300] * 2 + [2400] * 10 + [300] * 10  # 20 s dip is a blip
+    steps = []
+    for i, w in enumerate(series):
+        steps += det.add(i * 10, w)
+    assert [(round(s.delta, -2), s.ts) for s in steps] == [(2100, 100), (-2100, 320)]
+
+
+def test_grouper_merges_phases_within_window():
+    g = Grouper(10)
+    g.add([Step("L2", 100, 500, 0, 500), Step("L3", 106, 510, 0, 510), Step("L1", 140, -700, 700, 0)])
+    events = g.flush(200)
+    assert [e.deltas for e in events] == [{"L2": 500, "L3": 510}, {"L1": -700}]
+
+
+def test_dishwasher_heating_phase(sig):
+    closed, _ = simulate(sig, [(3600, 3600 + 1500, {"L2": 2100})], 7200)   # 19:00, 25 min
+    assert len(closed) == 1
+    name, p = best(closed[0])
+    assert name == "diskmaskin" and p > 0.6
+    assert closed[0].reason == "off_step"
+    assert abs((closed[0].end - closed[0].start) - 1500) <= 20
+
+
+def test_heat_pump_modulation_is_cancelled(sig):
+    closed, d = simulate(sig, [], 7200)     # heat pump swings 400 W every 10 min on L2
+    assert closed == [] and d.active == []
+
+
+def test_two_phase_garage_heater(sig):
+    closed, _ = simulate(sig, [(1000, 1600, {"L2": 500, "L3": 500})], 3000)
+    assert len(closed) == 1 and best(closed[0])[0] == "oljeelement_garage"
+
+
+def test_microwave_and_unknown_load(sig):
+    closed, _ = simulate(sig, [(600, 900, {"L1": 1800}), (2000, 2600, {"L3": 1150})], 4000)
+    by_start = sorted(closed, key=lambda c: c.start)
+    assert best(by_start[0])[0] == "mikro_ugn"
+    assert best(by_start[1])[0] == UNKNOWN
+
+
+def test_thermostat_cycling_keeps_identity(sig):
+    cycles = [(600 + i * 900, 600 + i * 900 + 600, {"L1": 700}) for i in range(4)]
+    closed, _ = simulate(sig, cycles, 5000)
+    assert len(closed) == 4
+    assert all(best(c)[0] == "oljeelement_poolhus" for c in closed)
+    # later cycles are more certain thanks to the continuation prior
+    assert closed[-1].probs["oljeelement_poolhus"] >= closed[0].probs["oljeelement_poolhus"]
+
+
+def test_live_power_uses_step_size_when_confident(sig):
+    _, d = simulate(sig, [(600, 10_000, {"L2": 500, "L3": 500})], 1500)
+    state = d.appliance_state()
+    assert d.active and state["oljeelement_garage"]["probability"] > 0.7
+    assert 900 <= state["oljeelement_garage"]["power"] <= 1100
+
+
+def test_level_drop_closes_load_without_clean_off_step(sig):
+    d = Disaggregator(sig, TZ)
+    d.active.append(__import__("hass_intel.nilm", fromlist=["ActiveLoad"]).ActiveLoad(
+        1, Event(T0, {"L1": 700}), {"oljeelement_poolhus": 1.0}, {"oljeelement_poolhus": 1.0}))
+    d.untracked["L1"] = 100
+    d.tick(T0 + 100)
+    d.tick(T0 + 130)
+    closed = d.drain_closed()
+    assert closed and closed[0].reason == "level_drop"

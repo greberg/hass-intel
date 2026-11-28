@@ -1,0 +1,42 @@
+# systemd unit for running without Docker (e.g. alongside Home Assistant Core).
+# Install:  sudo cp deploy/hass-intel.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now hass-intel
+[Unit]
+Description=Home Intelligence for Home Assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hass-intel
+WorkingDirectory=/opt/hass-intel
+# Settings (same variables as in docker-compose.yml)
+Environment=HA_URL=http://localhost:8123
+Environment=HA_TOKEN=replace-with-your-ha-token
+Environment=INTEL_LLM=ollama
+Environment=OLLAMA_URL=http://localhost:11434
+Environment=INTEL_OLLAMA_MODEL=replace-with-your-model
+Environment=INTEL_OLLAMA_NUM_CTX=16384
+#Environment=INTEL_LLM=claude
+#Environment=ANTHROPIC_API_KEY=sk-ant-...
+Environment=INTEL_DB=/opt/hass-intel/data/intel.db
+Environment=INTEL_REPORT_DIR=/opt/hass-intel/data/reports
+Environment=INTEL_ANALYSIS_TIME=07:00
+Environment=INTEL_WEB_HOST=0.0.0.0
+Environment=INTEL_WEB_PORT=8099
+Environment=INTEL_WEB_PASSWORD=replace-with-a-dashboard-password
+Environment=INTEL_PUBLIC_URL=http://your-server.local:8099
+#Environment=INTEL_NOTIFY_SERVICE=notify.mobile_app_your_phone
+ExecStart=/opt/hass-intel/.venv/bin/python -m hass_intel run
+Restart=on-failure
+RestartSec=10
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/hass-intel/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
