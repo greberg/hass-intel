@@ -14,19 +14,19 @@ alarm_entity: alarm_control_panel.ha_alarm
 # Mätta laster som dras bort från respektive fas innan stegdetektering.
 measured:
   L1:
-    - sensor.cirkulationspump_pool_effekt          # TODO verifiera
+    - sensor.cirkulationspump_pool_power
     - sensor.ftx_power
     - sensor.speldator_power                       # testplugg, TODO verifiera
   L2:
     - sensor.sparsnas_energy_consumption_momentary # värmepumpen
-    - sensor.varmvattenberedare_attefall_power     # TODO verifiera
+    - sensor.varmvattenberedare_attefall_power
   L3:
-    - sensor.golvvarme_attefallshus_aktuell_forbrukning  # TODO verifiera
-    - sensor.varmvattenberedare_hus_effekt               # TODO verifiera
+    - sensor.attefallshus_golvvarme_attefallshus_aktuell_forbrukning
+    - sensor.varmvattenberedare_hus_power
     - sensor.outdoor_night_lights_power
   three_phase:
-    - sensor.bmw_laddning_power                    # TODO verifiera
-    - sensor.volvo_laddning_power                  # TODO verifiera
+    - sensor.bmw_ev_charging_power
+    - sensor.volvo_ex30_laddningseffekt
 
 detection:
   min_step_w: 250        # minsta steg som räknas som händelse
