@@ -36,6 +36,7 @@ MODULATING_FACTOR = 0.4      # likelihood of a no-power-model load relative to "
 # "unknown" has no duration model; this is about the average of an appliance's duration
 # likelihood over its plausible range, so finishing doesn't systematically favour appliances
 UNKNOWN_DURATION_LIKELIHOOD = 0.6
+ALREADY_ON_FACTOR = 0.1      # candidate already explains another running load
 HINT_ON_WEIGHT = 10.0         # appliance reports it is running
 HINT_OFF_WEIGHT = 0.05        # appliance reports it is idle
 MODULATION_SHARE = 0.85        # a falling step smaller than this share of the level is a modulation
@@ -458,15 +459,31 @@ class Disaggregator:
                 self._switch_off(event)
         self._refresh(now)
 
+    def _modulating_mass(self, load: ActiveLoad) -> float:
+        return sum(p for k, p in load.probs.items()
+                   if k in self.by_id and self.by_id[k].kind == "modulating")
+
     def _switch_on(self, event: Event) -> None:
-        # Back up after a modulation step down (e.g. boost again): same load, not a new one
         for load in sorted(self.active, key=lambda a: -a.event.ts):
-            if (load.modulations and load.event.phase_set == event.phase_set
-                    and load.level + event.power <= load.event.power * 1.15 + 150):
+            if load.event.phase_set != event.phase_set:
+                continue
+            # Back up after a modulation step down (e.g. boost again): same load, not a new one
+            if load.modulations and load.level + event.power <= load.event.power * 1.15 + 150:
                 load.set_level(event.ts, load.level + event.power)
+                return
+            # A small step up while a likely-modulating load runs: the user turned it up
+            if self._modulating_mass(load) >= 0.3 and event.power <= 0.5 * load.level:
+                load.set_level(event.ts, load.level + event.power)
+                load.modulations += 1
                 return
         base = score_event(event, self.sig.appliances, self._hour(event.ts), self.alarm,
                            self.recently_off, self.sig.detection, self.hints)
+        # An appliance can't switch on while it is already on: an appliance that confidently
+        # explains a running load is a poor candidate for this one
+        for load in self.active:
+            busy, p = load.best
+            if busy in base and busy != UNKNOWN and p >= 0.5:
+                base[busy] *= ALREADY_ON_FACTOR
         self.active.append(ActiveLoad(self._next_id, event, base, normalize(base)))
         self._next_id += 1
 
@@ -484,6 +501,18 @@ class Disaggregator:
             load = min(fits, key=lambda a: (mismatch(a), -a.event.ts))
             self._close(load, event.ts, "off_step")
             return
+        # One step down the size of two running loads together: both ended (or one load's
+        # level was split, e.g. a hob turned up by a small step that became its own load)
+        same = [a for a in self.active if a.event.phase_set == event.phase_set]
+        pairs = [
+            (a, b) for i, a in enumerate(same) for b in same[i + 1:]
+            if abs(a.level + b.level - size) <= max(0.15 * size, 150)
+        ]
+        if pairs:
+            a, b = min(pairs, key=lambda ab: abs(ab[0].level + ab[1].level - size))
+            self._close(a, event.ts, "off_step_pair")
+            self._close(b, event.ts, "off_step_pair")
+            return
         # A smaller step down while the load keeps running: modulation
         stepping = [
             a for a in self.active
@@ -493,6 +522,16 @@ class Disaggregator:
             load = max(stepping, key=lambda a: a.event.ts)
             load.set_level(event.ts, load.level - size)
             load.modulations += 1
+            return
+        # Loose match: level tracking drifts with modulation, so a step of roughly the load's
+        # size still ends it rather than leaving a phantom load running for hours
+        loose = [
+            a for a in self.active
+            if a.event.phase_set == event.phase_set and 0.6 * a.level <= size <= 1.7 * a.level
+        ]
+        if loose:
+            load = min(loose, key=lambda a: abs(math.log(size / max(a.level, 1))))
+            self._close(load, event.ts, "off_step_loose")
             return
         self.unmatched_off += 1
 

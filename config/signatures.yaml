@@ -32,7 +32,7 @@ measured:
 detection:
   min_step_w: 250        # minsta steg som räknas som händelse
   window_s: 30           # medianfönster före/efter steg
-  settle_s: 20           # steget måste hålla i sig så här länge
+  settle_s: 20           # nivån måste hålla så här länge; 15 s skulle dela upp induktionens pulser
   group_window_s: 10     # steg på flera faser inom detta grupperas
   publish_threshold: 0.7 # över detta används uppmätt stegstorlek som effekt
 
@@ -50,11 +50,11 @@ appliances:
 
   - id: tvattmaskin
     name: Tvättmaskin
-    phases: {L2: 1900}
-    tolerance_pct: 15
+    phases: {L2: 2050}     # uppmätt 29 nov: +2 050 W i 39 min, omvärmning +1 900 W i 1,5 min
+    tolerance_pct: 10
     kind: cycle
-    duration_s: {min: 600, typical: 1200, max: 2400}
-    confidence: probable   # mät med testpluggen
+    duration_s: {min: 60, typical: 1800, max: 3600}
+    confidence: confirmed
     # Home Connect-status: kör den ett program är ett steg på L2 nästan säkert tvättmaskinen,
     # står den stilla är det nästan säkert något annat (diskmaskinen). pause/actionrequired/
     # error räknas inte åt något håll.
@@ -78,7 +78,7 @@ appliances:
 
   - id: mikro_ugn
     name: Mikro/ugn
-    phases: {L1: 1800}
+    phases: {L1: 1700}     # mikro på 1 000 W uteffekt drar ca 1 700 W (uppmätt 29 nov)
     tolerance_pct: 10
     kind: thermostat
     duration_s: {min: 30, typical: 300, max: 5400}
@@ -86,6 +86,26 @@ appliances:
     priors:
       - {hours: [6, 9], weight: 1.5}
       - {hours: [16, 20], weight: 1.5}
+
+  - id: kaffemaskin
+    name: Kaffemaskin
+    phases: {L1: 1600}     # uppvärmning ca 3 min i två steg (+1 030, +650 W), sedan ca 70 W
+    tolerance_pct: 15
+    kind: cycle            # värmer en gång; håller sedan bara ca 70 W (inget att se på fasen)
+    duration_s: {min: 60, typical: 170, max: 600}
+    confidence: confirmed
+    priors:
+      - {hours: [6, 10], weight: 2.0}
+
+  - id: brodrost
+    name: Brödrost
+    phases: {L1: 1100}     # ca 1 000–1 250 W i ca 2 min (uppmätt 29 nov)
+    tolerance_pct: 20
+    kind: cycle
+    duration_s: {min: 60, typical: 150, max: 420}
+    confidence: confirmed
+    priors:
+      - {hours: [6, 10], weight: 2.0}
 
   - id: oljeelement_poolhus
     name: Oljeelement poolhus
@@ -126,7 +146,7 @@ appliances:
     name: Induktion sektion 1 (platta 1-2)
     group: induktionshall
     phases: {L1: 2000}     # ca 2 080 W i början, sedan ca 1 750 W
-    tolerance_pct: 25
+    tolerance_pct: 35      # effekten beror på vald nivå; låg nivå pulsar ca 1 000 W
     kind: modulating
     duration_s: {min: 30, typical: 300, max: 3600}
     confidence: confirmed
@@ -138,7 +158,7 @@ appliances:
     name: Induktion sektion 2 (platta 3-4)
     group: induktionshall
     phases: {L3: 2650}     # ca 2 650 W, sjunker långsamt till ca 2 500 W
-    tolerance_pct: 25
+    tolerance_pct: 35      # effekten beror på vald nivå; låg nivå pulsar ca 1 000 W
     kind: modulating
     duration_s: {min: 30, typical: 300, max: 3600}
     confidence: confirmed
@@ -150,7 +170,7 @@ appliances:
     name: Induktion sektion 3 (platta 5-6)
     group: induktionshall
     phases: {L2: 2600}     # rampar upp i två steg till ca 2 600 W, stegar ned till ca 1 400 W
-    tolerance_pct: 25
+    tolerance_pct: 35      # effekten beror på vald nivå; låg nivå pulsar ca 1 000 W
     kind: modulating
     duration_s: {min: 30, typical: 300, max: 3600}
     confidence: confirmed

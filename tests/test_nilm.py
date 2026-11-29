@@ -20,10 +20,11 @@ def sig():
     return load_signatures(SIG_PATH)
 
 
-def simulate(sig, loads, seconds, seed=1, heat_pump=True):
+def simulate(sig, loads, seconds, seed=1, heat_pump=True, hints=None):
     """loads: list of (start_s, end_s, {phase: W}). Returns closed loads and the disaggregator."""
     rnd = random.Random(seed)
     d = Disaggregator(sig, TZ)
+    d.hints.update(hints or {"sensor.mr_tvattagi_driftstatus": "ready"})   # washer idle unless said
     base = {"L1": 420, "L2": 280, "L3": 140}
     values = {}
     for t in range(0, seconds, 10):
@@ -96,7 +97,7 @@ def test_two_phase_garage_heater(sig):
 
 
 def test_microwave_and_unknown_load(sig):
-    closed, _ = simulate(sig, [(600, 900, {"L1": 1800}), (2000, 2600, {"L3": 1150})], 4000)
+    closed, _ = simulate(sig, [(600, 780, {"L1": 1700}), (2000, 2600, {"L3": 650})], 4000)
     by_start = sorted(closed, key=lambda c: c.start)
     assert best(by_start[0])[0] == "mikro_ugn"
     assert best(by_start[1])[0] == UNKNOWN
