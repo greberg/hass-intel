@@ -36,6 +36,8 @@ MODULATING_FACTOR = 0.4      # likelihood of a no-power-model load relative to "
 # "unknown" has no duration model; this is about the average of an appliance's duration
 # likelihood over its plausible range, so finishing doesn't systematically favour appliances
 UNKNOWN_DURATION_LIKELIHOOD = 0.6
+HINT_ON_WEIGHT = 10.0         # appliance reports it is running
+HINT_OFF_WEIGHT = 0.05        # appliance reports it is idle
 MODULATION_SHARE = 0.85        # a falling step smaller than this share of the level is a modulation
 
 
@@ -80,6 +82,18 @@ class Appliance:
     confidence: str = "unknown"
     any_combination: bool = False
     group: str | None = None       # e.g. induction hob sections roll up into one sensor
+    hint: dict | None = None       # {entity, on: [states], off: [states]} from the appliance itself
+
+    def hint_factor(self, states: dict[str, str]) -> float:
+        """A status sensor on the appliance (e.g. Home Connect operation state) as evidence."""
+        if not self.hint or self.hint.get("entity") not in states:
+            return 1.0
+        state = states[self.hint["entity"]]
+        if state in self.hint.get("on", []):
+            return float(self.hint.get("on_weight", HINT_ON_WEIGHT))
+        if state in self.hint.get("off", []):
+            return float(self.hint.get("off_weight", HINT_OFF_WEIGHT))
+        return 1.0
 
     @property
     def power(self) -> float:
@@ -135,7 +149,21 @@ class Signatures:
             out.update(ents)
         if self.alarm_entity:
             out.add(self.alarm_entity)
-        return out
+        return out | self.hint_entities
+
+    @property
+    def hint_entities(self) -> set[str]:
+        return {a.hint["entity"] for a in self.appliances if a.hint}
+
+
+def _parse_hint(raw) -> dict | None:
+    if not isinstance(raw, dict) or not raw.get("entity"):
+        return None
+    # YAML 1.1 reads unquoted on/off keys as booleans; accept both spellings
+    on = raw.get("on") if "on" in raw else raw.get(True)
+    off = raw.get("off") if "off" in raw else raw.get(False)
+    clean = {k: v for k, v in raw.items() if not isinstance(k, bool)}
+    return {**clean, "on": [str(s) for s in on or []], "off": [str(s) for s in off or []]}
 
 
 def load_signatures(path: str | Path) -> Signatures:
@@ -153,6 +181,7 @@ def load_signatures(path: str | Path) -> Signatures:
             duration=(float(d.get("min", 60)), float(d.get("typical", 600)), float(d.get("max", 7200))),
             priors=list(a.get("priors") or []), confidence=str(a.get("confidence", "unknown")),
             any_combination=any_comb, group=a.get("group"),
+            hint=_parse_hint(a.get("hint")),
         ))
     measured = {str(k): list(v or []) for k, v in (raw.get("measured") or {}).items()}
     groups = {str(k): str(v) for k, v in (raw.get("groups") or {}).items()}
@@ -310,14 +339,15 @@ def power_likelihood(a: Appliance, event: Event) -> float:
 
 
 def score_event(event: Event, appliances: list[Appliance], hour: int, alarm: str | None,
-                recently_off: dict[str, float], det: Detection) -> dict[str, float]:
+                recently_off: dict[str, float], det: Detection,
+                hints: dict[str, str] | None = None) -> dict[str, float]:
     """Unnormalised score (likelihood x prior) per appliance id plus 'unknown'."""
     scores = {}
     for a in appliances:
         like = power_likelihood(a, event)
         if like <= 0:
             continue
-        prior = a.prior(hour, alarm)
+        prior = a.prior(hour, alarm) * a.hint_factor(hints or {})
         if a.kind == "thermostat" and a.id in recently_off:
             gap = event.ts - recently_off[a.id]
             if 0 <= gap <= 3 * a.duration[1]:
@@ -406,6 +436,7 @@ class Disaggregator:
         self.closed: list[ClosedLoad] = []      # drained by the caller
         self.recently_off: dict[str, float] = {}
         self.alarm: str | None = None
+        self.hints: dict[str, str] = {}   # hint entity -> current state
         self.untracked: dict[str, float] = {}
         self._next_id = 1
         self.unmatched_off = 0
@@ -435,7 +466,7 @@ class Disaggregator:
                 load.set_level(event.ts, load.level + event.power)
                 return
         base = score_event(event, self.sig.appliances, self._hour(event.ts), self.alarm,
-                           self.recently_off, self.sig.detection)
+                           self.recently_off, self.sig.detection, self.hints)
         self.active.append(ActiveLoad(self._next_id, event, base, normalize(base)))
         self._next_id += 1
 

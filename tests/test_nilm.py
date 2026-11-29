@@ -136,3 +136,42 @@ def test_example_signatures_load():
     assert {a.id for a in example.appliances} >= {"dishwasher", "garage_heater", "induction_section_1"}
     assert example.group_members() == {"induction_hob": ["induction_section_1", "induction_section_2"]}
     assert example.measured["three_phase"] == ["sensor.ev_charger_power"]
+
+
+def _l2_event_probs(sig, hint_state):
+    from hass_intel.nilm import Disaggregator, Event
+    d = Disaggregator(sig, TZ)
+    if hint_state is not None:
+        d.hints["sensor.mr_tvattagi_driftstatus"] = hint_state
+    d._switch_on(Event(T0 + 3600, {"L2": 1980}))       # 19:00, between washer and dishwasher
+    return d.active[0].probs
+
+
+def test_washer_hint_decides_between_washer_and_dishwasher(sig):
+    neutral = _l2_event_probs(sig, None)
+    running = _l2_event_probs(sig, "run")
+    idle = _l2_event_probs(sig, "ready")
+    paused = _l2_event_probs(sig, "pause")
+    assert running["tvattmaskin"] > 0.75 > neutral["tvattmaskin"]   # above the 0.7 publish threshold
+    assert idle["tvattmaskin"] < 0.05 and idle["diskmaskin"] > neutral["diskmaskin"]
+    assert paused["tvattmaskin"] == pytest.approx(neutral["tvattmaskin"])
+
+
+def test_hint_keys_survive_yaml_booleans(tmp_path):
+    p = tmp_path / "s.yaml"
+    p.write_text("phases: {L1: sensor.a}\nappliances:\n  - id: w\n    phases: {L1: 1000}\n"
+                 "    hint:\n      entity: sensor.status\n      on: [run]\n      off: [ready]\n")
+    a = load_signatures(p).appliances[0]
+    assert a.hint == {"entity": "sensor.status", "on": ["run"], "off": ["ready"]}
+
+
+def test_monitor_routes_hint_states(sig):
+    from hass_intel.db import Database
+    from hass_intel.energy import EnergyMonitor
+    m = EnergyMonitor(sig, Database(":memory:"), TZ)
+    m.prime({"sensor.mr_tvattagi_driftstatus": {"state": "ready"}})
+    assert m.dis.hints["sensor.mr_tvattagi_driftstatus"] == "ready"
+    m.on_state("sensor.mr_tvattagi_driftstatus", T0, "run")
+    assert m.dis.hints["sensor.mr_tvattagi_driftstatus"] == "run"
+    assert "sensor.mr_tvattagi_driftstatus" not in m.values      # not treated as power
+    assert "hints sensor.mr_tvattagi_driftstatus=run" in m.status(T0)[0]

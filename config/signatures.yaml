@@ -54,6 +54,13 @@ appliances:
     kind: cycle
     duration_s: {min: 600, typical: 1200, max: 2400}
     confidence: probable   # mät med testpluggen
+    # Home Connect-status: kör den ett program är ett steg på L2 nästan säkert tvättmaskinen,
+    # står den stilla är det nästan säkert något annat (diskmaskinen). pause/actionrequired/
+    # error räknas inte åt något håll.
+    hint:
+      entity: sensor.mr_tvattagi_driftstatus
+      "on": [run]
+      "off": [inactive, ready, delayedstart, finished, aborting]
     priors:
       - {hours: [0, 6], weight: 1.3}
 

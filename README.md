@@ -166,6 +166,8 @@ How it works:
 3. Each load is scored against the signatures: the phase pattern must match exactly, the power is compared against the signature's tolerance, and time of day and alarm priors apply. Thermostat loads that cycle are recognised as the same appliance. An "unknown" alternative is always included.
 4. When the load switches off, its duration refines the probabilities. Energy is integrated with a left Riemann sum, capped at 5 minutes per gap.
 
+An appliance can also carry a `hint`: a status sensor from the appliance itself, such as a Home Connect operation state. While it reports a running state, a matching step is much more likely to be that appliance; while it reports idle, it's nearly ruled out.
+
 The model runs on the live event stream at full resolution, not on the 5-minute throttled history. Every load is logged with its candidates and probabilities, for validation against a test plug.
 
 ```bash

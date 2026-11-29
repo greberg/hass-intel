@@ -74,6 +74,9 @@ class EnergyMonitor:
         if entity_id == self.sig.alarm_entity:
             self.dis.alarm = str(state)
             return
+        if entity_id in self.sig.hint_entities:
+            self.dis.hints[entity_id] = str(state)
+            return
         watts = to_watts(state, unit)
         if watts is None:
             return
@@ -90,6 +93,11 @@ class EnergyMonitor:
 
     def prime(self, entities: dict[str, dict]) -> None:
         """Seed values from the last registry sync, so slow-changing loads are subtracted."""
+        for eid in self.sig.hint_entities - set(self.dis.hints):
+            if (entities.get(eid) or {}).get("state") is not None:
+                self.dis.hints[eid] = str(entities[eid]["state"])
+        if self.sig.alarm_entity and self.dis.alarm is None and entities.get(self.sig.alarm_entity):
+            self.dis.alarm = str(entities[self.sig.alarm_entity].get("state"))
         for eid in self.missing_inputs():
             e = entities.get(eid)
             if e:
@@ -173,6 +181,10 @@ class EnergyMonitor:
         if missing:
             problems.append("no value yet for measured loads: " + ", ".join(missing))
         line = "; ".join(parts) + f"; active loads {len(self.dis.active)}; finished loads {self.events_seen}"
+        if self.dis.hints:
+            line += "; hints " + ", ".join(f"{e}={s}" for e, s in sorted(self.dis.hints.items()))
+        for e in sorted(self.sig.hint_entities - set(self.dis.hints)):
+            problems.append(f"no state yet for hint {e}")
         return line, problems
 
     def flush(self) -> None:
@@ -590,6 +602,9 @@ def check_entities(sig: Signatures, entities: dict[str, dict]) -> list[dict]:
     wanted += [(f"measured {g}", e) for g, ents in sig.measured.items() for e in ents]
     if sig.alarm_entity:
         wanted.append(("alarm", sig.alarm_entity))
+    for a in sig.appliances:
+        if a.hint:
+            wanted.append((f"hint {a.id}", a.hint["entity"]))
     for role, eid in wanted:
         e = entities.get(eid)
         rows.append({

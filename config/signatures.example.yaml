@@ -40,6 +40,13 @@ appliances:
     confidence: confirmed
     priors:
       - {hours: [18, 24], weight: 1.5}
+    # Optional: a status sensor on the appliance itself (e.g. Home Connect operation state).
+    # While it reports "on" the appliance is ~10x more likely, while "off" ~20x less likely.
+    # Quote "on"/"off": unquoted they are booleans in YAML.
+    # hint:
+    #   entity: sensor.dishwasher_operation_state
+    #   "on": [run]
+    #   "off": [inactive, ready, delayedstart, finished, aborting]
 
   - id: oven
     name: Oven
