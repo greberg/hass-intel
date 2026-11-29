@@ -66,6 +66,9 @@ class EnergyMonitor:
         self.last_tick: float | None = None
         self.last_power: dict[str, float] = {}
         self.booked_until: dict[int, float] = {}
+        self.samples: Counter = Counter()          # phase samples received, for diagnostics
+        self.last_sample: dict[str, float] = {}
+        self.events_seen = 0
 
     def on_state(self, entity_id: str, ts: float, state, unit: str | None = None) -> None:
         if entity_id == self.sig.alarm_entity:
@@ -77,6 +80,8 @@ class EnergyMonitor:
         self.values[entity_id] = watts
         phase = self.phase_of.get(entity_id)
         if phase:
+            self.samples[phase] += 1
+            self.last_sample[phase] = ts
             self.dis.add_sample(phase, ts, untracked_power(phase, self.values, self.sig))
 
     def missing_inputs(self) -> set[str]:
@@ -110,6 +115,7 @@ class EnergyMonitor:
         self._integrate(now)
         self.dis.tick(now)
         closed = self.dis.drain_closed()
+        self.events_seen += len(closed)
         self._book_appliance_energy(now, closed)
         if closed:
             self.db.insert_energy_events(event_row(c) for c in closed)
@@ -151,6 +157,24 @@ class EnergyMonitor:
             if now - since > INTERIM_AFTER_S:
                 self._book(load.id, load.level_history, load.probs, since, now - INTERIM_LAG_S)
 
+    def status(self, now: float) -> tuple[str, list[str]]:
+        """One-line health summary plus problems worth a warning."""
+        problems = []
+        parts = []
+        for phase, entity in self.sig.phases.items():
+            last = self.last_sample.get(phase)
+            age = f"{now - last:.0f}s ago" if last else "never"
+            parts.append(f"{phase} {self.samples[phase]} samples (last {age})")
+            if not last:
+                problems.append(f"no data from {entity} ({phase}): wrong entity id?")
+            elif now - last > 600:
+                problems.append(f"{entity} ({phase}) silent for {(now - last) / 60:.0f} min")
+        missing = sorted(self.missing_inputs() - set(self.sig.phases.values()))
+        if missing:
+            problems.append("no value yet for measured loads: " + ", ".join(missing))
+        line = "; ".join(parts) + f"; active loads {len(self.dis.active)}; finished loads {self.events_seen}"
+        return line, problems
+
     def flush(self) -> None:
         self.db.add_energy_daily(dict(self.pending_daily))
         self.pending_daily.clear()
@@ -185,7 +209,8 @@ class EnergyMonitor:
             for p, e in self.sig.phases.items()
         }
         return {"appliances": appliances, "active": active, "phases": phases,
-                "missing_inputs": sorted(self.missing_inputs()), "alarm": self.dis.alarm}
+                "missing_inputs": sorted(self.missing_inputs()), "alarm": self.dis.alarm,
+                "samples": dict(self.samples), "finished_loads": self.events_seen}
 
 
 def event_row(c: ClosedLoad) -> dict:
@@ -404,6 +429,7 @@ class EnergyService:
         pub_task = asyncio.create_task(self.publisher.run()) if self.publisher else None
         log.info("Energy publishing via %s", type(self.publisher).__name__ if self.publisher else "nothing")
         last_flush = last_prime = time.monotonic()
+        next_status = time.monotonic() + 120   # first health report after 2 minutes, then every 15
         self.monitor.prime(self.db.entities())
         try:
             while True:
@@ -420,6 +446,12 @@ class EnergyService:
                     if self.monitor.missing_inputs() and mono - last_prime >= FLUSH_S:
                         last_prime = mono
                         self.monitor.prime(self.db.entities())
+                    if mono >= next_status:
+                        next_status = mono + 900
+                        line, problems = self.monitor.status(now)
+                        log.info("Energy model status: %s", line)
+                        for p in problems:
+                            log.warning("Energy model: %s (check with: python -m hass_intel energy check)", p)
                 except Exception:  # noqa: BLE001 - never let the energy model stop the service
                     log.exception("Energy tick failed")
         finally:

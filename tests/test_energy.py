@@ -158,3 +158,15 @@ def test_dashboard_energy_card():
     page = asyncio.run(go())
     assert "Energy per appliance" in page and "Oljeelement garage" in page
     assert "Last 24 h events" in page or "Mikro/ugn" in page
+
+
+def test_status_reports_missing_phase_data():
+    db = Database(":memory:")
+    m = EnergyMonitor(load_signatures(SIG_PATH), db, TZ)
+    m.on_state("sensor.currently_l1", T0, "900", "W")
+    line, problems = m.status(T0 + 30)
+    assert "L1 1 samples (last 30s ago)" in line and "L2 0 samples (last never)" in line
+    assert any("sensor.currently_l2" in p and "wrong entity id" in p for p in problems)
+    assert any(p.startswith("no value yet for measured loads") for p in problems)
+    _, later = m.status(T0 + 700)
+    assert any("sensor.currently_l1 (L1) silent for 12 min" in p for p in later)
