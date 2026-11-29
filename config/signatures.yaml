@@ -26,7 +26,7 @@ measured:
     - sensor.outdoor_night_lights_power
   three_phase:
     - sensor.bmw_ev_charging_power
-    - sensor.volvo_ex30_laddningseffekt
+    - sensor.volvo_ev_charging_power
 
 detection:
   min_step_w: 250        # minsta steg som räknas som händelse
