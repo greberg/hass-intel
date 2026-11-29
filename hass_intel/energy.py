@@ -23,6 +23,7 @@ from pathlib import Path
 from .config import Settings
 from .db import Database
 from .ha_client import HAClient
+from .timeline import TIMELINE_ENTITY, appliance_icon, day_timeline
 from .nilm import (
     MAX_INTEGRATION_GAP_S, UNKNOWN, ClosedLoad, Disaggregator, Signatures, energy_between,
     load_signatures, untracked_power,
@@ -38,6 +39,9 @@ INTERIM_LAG_S = 300
 FLUSH_S = 60
 REPUBLISH_S = 300
 STATE_TOPIC = "hass_intel/energy/{id}/state"
+TIMELINE_STATE_TOPIC = "hass_intel/energy/timeline/state"
+TIMELINE_ATTR_TOPIC = "hass_intel/energy/timeline/attributes"
+TIMELINE_S = 60
 AVAILABILITY_TOPIC = "hass_intel/energy/status"
 DEVICE = {"identifiers": ["hass_intel_energy"], "name": "Hass-intel energi",
           "manufacturer": "hass-intel", "model": "Energidisaggregering (NILM)"}
@@ -233,6 +237,7 @@ def event_row(c: ClosedLoad) -> dict:
         "power": round(sum(abs(v) for v in c.deltas.values())),
         "best": best, "best_prob": round(p, 3),
         "probs": {k: round(v, 3) for k, v in list(c.probs.items())[:5]}, "reason": c.reason,
+        "kwh": round(energy_between(c.level_history, c.start, c.end), 4) if c.level_history else None,
     }
 
 
@@ -251,6 +256,7 @@ def discovery_configs(sig: Signatures, prefix: str = "homeassistant") -> list[tu
     """MQTT discovery messages: power, probability and energy per appliance, untracked per phase."""
     configs = []
     avail = {"availability_topic": AVAILABILITY_TOPIC, "device": DEVICE}
+    icons = {a.id: appliance_icon(a) for a in sig.appliances}
     items = [(a.id, a.name) for a in sig.appliances] + list(sig.groups.items()) + [(UNKNOWN, "Okänd last")]
     for aid, name in items:
         state_topic = STATE_TOPIC.format(id=aid)
@@ -262,6 +268,8 @@ def discovery_configs(sig: Signatures, prefix: str = "homeassistant") -> list[tu
                         "state_class": "total_increasing", "suggested_display_precision": 2}),
         ):
             label = {"power": "effekt", "probability": "sannolikhet", "energy": "energi"}[kind]
+            if kind != "probability" and aid in icons:
+                extra = {**extra, "icon": icons[aid]}
             configs.append((f"{prefix}/sensor/hass_intel_{aid}_{kind}/config", {
                 "name": f"{name} {label}", "unique_id": f"hass_intel_{aid}_{kind}",
                 "default_entity_id": f"sensor.{aid}_{kind}", "state_topic": state_topic,
@@ -275,6 +283,12 @@ def discovery_configs(sig: Signatures, prefix: str = "homeassistant") -> list[tu
             "value_template": "{{ value_json.power }}", "unit_of_measurement": "W",
             "device_class": "power", "state_class": "measurement", **avail,
         }))
+    configs.append((f"{prefix}/sensor/hass_intel_energy_timeline/config", {
+        "name": "Maskiner idag", "unique_id": "hass_intel_energy_timeline",
+        "default_entity_id": TIMELINE_ENTITY, "state_topic": TIMELINE_STATE_TOPIC,
+        "json_attributes_topic": TIMELINE_ATTR_TOPIC, "unit_of_measurement": "körningar",
+        "icon": "mdi:chart-timeline", **avail,
+    }))
     return configs
 
 
@@ -326,6 +340,17 @@ class MqttPublisher:
             log.debug("MQTT publish failed: %s", exc)
             return False
 
+    async def publish_timeline(self, payload: dict) -> bool:
+        if self.client is None:
+            return False
+        try:
+            await self.client.publish(TIMELINE_ATTR_TOPIC, json.dumps(payload, separators=(",", ":")), retain=True)
+            await self.client.publish(TIMELINE_STATE_TOPIC, str(payload["runs"]), retain=True)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.debug("MQTT publish failed: %s", exc)
+            return False
+
 
 class RestPublisher:
     """Fallback without a broker: sets states through HA's REST API (entities have no unique_id
@@ -362,6 +387,16 @@ class RestPublisher:
             log.debug("REST publish failed: %s", exc)
             return False
 
+    async def publish_timeline(self, payload: dict) -> bool:
+        try:
+            await self._set(TIMELINE_ENTITY, payload["runs"], {
+                **payload, "friendly_name": "Maskiner idag", "icon": "mdi:chart-timeline",
+                "unit_of_measurement": "körningar"})
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.debug("REST publish failed: %s", exc)
+            return False
+
     async def _set(self, entity_id: str, state, attributes: dict) -> None:
         await self.ha.post(f"/api/states/{entity_id}", {"state": state, "attributes": attributes})
 
@@ -379,6 +414,7 @@ class EnergyService:
         self.publisher = None
         self._mtime = 0.0
         self._published: dict[str, tuple[dict, float]] = {}
+        self._timeline: tuple[dict | None, float] = (None, 0.0)
         self.error: str | None = None
         self._load()
 
@@ -481,6 +517,16 @@ class EnergyService:
                 continue
             if await self.publisher.publish(obj_id, values):
                 self._published[obj_id] = (values, now)
+        last, at = self._timeline
+        if now - at >= TIMELINE_S:
+            payload = self.timeline(now)
+            if (payload != last or now - at >= REPUBLISH_S) and await self.publisher.publish_timeline(payload):
+                self._timeline = (payload, now)
+
+    def timeline(self, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        m = self.monitor
+        return day_timeline(self.db, m.sig, self.tz, now, m.dis.active, dict(m.pending_daily))
 
     def _check_reload(self) -> None:
         try:

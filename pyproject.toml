@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hass-intel"
-version = "0.3.3"
+version = "0.4.0"
 description = "Home intelligence: learns from Home Assistant events and proposes automations and improvements"
 requires-python = ">=3.9"
 dependencies = [
@@ -22,3 +22,6 @@ hass-intel = "hass_intel.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["hass_intel*"]
+
+[tool.setuptools.package-data]
+hass_intel = ["static/*.js"]

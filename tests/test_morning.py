@@ -110,3 +110,22 @@ def test_induction_section_1(morning):
 def test_no_phantom_loads_left(morning):
     m, _ = morning
     assert m.dis.active == []          # every load that switched on also switched off
+
+
+def test_timeline_of_the_morning(morning):
+    from hass_intel.timeline import day_timeline
+
+    m, _ = morning
+    tl = day_timeline(m.db, m.sig, TZ, T0 + s(9, 30), m.dis.active, dict(m.pending_daily))
+    assert tl["date"] == "2026-11-29" and tl["runs"] >= 5
+    rows = {a["id"]: a for a in tl["appliances"]}
+    washer = rows["tvattmaskin"]
+    assert washer["icon"] == "mdi:washing-machine" and len(washer["runs"]) == 2
+    first = washer["runs"][0]
+    assert abs(first["s"] - (8 * 60 + 25)) < 2 and abs(first["e"] - (9 * 60 + 4)) < 2
+    assert 1.1 < first["kwh"] < 1.5                       # ~2 050 W for 39 min
+    assert washer["kwh"] > 1.0                            # booked energy for the day
+    assert rows["brodrost"]["runs"] and rows["induktion_sektion_1"]["group"] == "induktionshall"
+    assert tl["groups"]["induktionshall"]["icon"] == "mdi:stove"
+    import json
+    assert len(json.dumps(tl, separators=(",", ":"))) < 16384   # HA recorder attribute limit

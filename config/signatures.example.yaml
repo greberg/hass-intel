@@ -38,6 +38,7 @@ appliances:
     kind: cycle            # heating phases that recur during a programme
     duration_s: {min: 900, typical: 1500, max: 2400}
     confidence: confirmed
+    icon: mdi:dishwasher   # optional: icon in the timeline card (guessed from id/name otherwise)
     priors:
       - {hours: [18, 24], weight: 1.5}
     # Optional: a status sensor on the appliance itself (e.g. Home Connect operation state).

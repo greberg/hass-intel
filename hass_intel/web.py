@@ -131,6 +131,10 @@ def _table(rows: list[dict], cols: list[tuple[str, str]]) -> str:
     return f'<div class="table-wrap"><table><tr>{head}</tr>{body}</table></div>'
 
 
+CARD_PATH = "/card/hass-intel-timeline-card.js"
+CARD_FILE = Path(__file__).resolve().parent / "static" / "hass-intel-timeline-card.js"
+
+
 class Dashboard:
     def __init__(self, settings: Settings, db: Database, engine: AnalysisEngine,
                  ha: HAClient | None, collector=None, energy=None):
@@ -152,6 +156,8 @@ class Dashboard:
             web.get("/api/digest", self.api_digest),
             web.get("/cleanup", self.cleanup_page),
             web.get("/reports/{name}", self.report),
+            web.get("/card/hass-intel-timeline-card.js", self.card_js),
+            web.get("/api/energy/timeline", self.api_timeline),
         ])
         return app
 
@@ -159,7 +165,7 @@ class Dashboard:
     async def _auth(self, request: web.Request, handler):
         """Optional HTTP basic auth (any username) when INTEL_WEB_PASSWORD is set."""
         password = self.settings.web_password
-        if password and request.path != "/healthz":
+        if password and request.path not in ("/healthz", CARD_PATH):
             header = request.headers.get("Authorization", "")
             supplied = ""
             if header.startswith("Basic "):
@@ -170,6 +176,17 @@ class Dashboard:
             if not hmac.compare_digest(supplied.encode(), password.encode()):
                 raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Home Intelligence"'})
         return await handler(request)
+
+    async def card_js(self, request: web.Request) -> web.Response:
+        """The Lovelace card, for HA to load as a dashboard resource (no auth: it's public code)."""
+        return web.Response(text=CARD_FILE.read_text(encoding="utf-8"), content_type="application/javascript",
+                            headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
+
+    async def api_timeline(self, request: web.Request) -> web.Response:
+        """Today's runs per appliance (what sensor.hass_intel_energy_timeline carries)."""
+        if self.energy is None or not self.energy.enabled:
+            raise web.HTTPNotFound(text="energy model is off")
+        return web.json_response(self.energy.timeline())
 
     async def healthz(self, request: web.Request) -> web.Response:
         connected = self.collector.connected if self.collector is not None else None

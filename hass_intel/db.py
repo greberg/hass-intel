@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS energy_events (
     best       TEXT,
     best_prob  REAL,
     probs      TEXT,
-    reason     TEXT
+    reason     TEXT,
+    kwh        REAL
 );
 CREATE INDEX IF NOT EXISTS idx_energy_events_start ON energy_events(start);
 
@@ -192,6 +193,9 @@ class Database:
         for col, typ in ENTITY_EXTRA_COLUMNS.items():
             if col not in have:
                 self.conn.execute(f"ALTER TABLE entities ADD COLUMN {col} {typ}")
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(energy_events)").fetchall()}
+        if "kwh" not in have:
+            self.conn.execute("ALTER TABLE energy_events ADD COLUMN kwh REAL")
 
     def close(self) -> None:
         self.conn.close()
@@ -434,7 +438,7 @@ class Database:
     def insert_energy_events(self, events: Iterable[dict]) -> None:
         values = [
             (e["start"], e["end"], json.dumps(e["phases"]), json.dumps(e["deltas"]), e["power"],
-             e["best"], e["best_prob"], json.dumps(e["probs"]), e["reason"])
+             e["best"], e["best_prob"], json.dumps(e["probs"]), e["reason"], e.get("kwh"))
             for e in events
         ]
         if not values:
@@ -442,15 +446,21 @@ class Database:
         with self._lock:
             self.conn.execute("BEGIN")
             self.conn.executemany(
-                "INSERT INTO energy_events(start, end, phases, deltas, power, best, best_prob, probs, reason) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO energy_events(start, end, phases, deltas, power, best, best_prob, probs, reason, kwh) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             self.conn.execute("COMMIT")
 
-    def energy_events(self, start: float, end: float, limit: int | None = None) -> list[dict]:
-        sql = "SELECT * FROM energy_events WHERE start >= ? AND start < ? ORDER BY start DESC"
-        params: list = [start, end]
+    def energy_events(self, start: float, end: float, limit: int | None = None,
+                      overlapping: bool = False) -> list[dict]:
+        """Events starting in [start, end); overlapping=True also those running into it."""
+        if overlapping:
+            sql = "SELECT * FROM energy_events WHERE start < ? AND COALESCE(end, start) > ? ORDER BY start DESC"
+            params: list = [end, start]
+        else:
+            sql = "SELECT * FROM energy_events WHERE start >= ? AND start < ? ORDER BY start DESC"
+            params = [start, end]
         if limit:
             sql += " LIMIT ?"
             params.append(limit)
@@ -477,6 +487,9 @@ class Database:
             "SELECT key, SUM(kwh) AS kwh FROM energy_daily WHERE day >= ? GROUP BY key", (since_day,)
         )
         return {r["key"]: r["kwh"] for r in rows}
+
+    def energy_day(self, day: str) -> dict[str, float]:
+        return {r["key"]: r["kwh"] for r in self._query("SELECT key, kwh FROM energy_daily WHERE day = ?", (day,))}
 
     def energy_totals(self) -> dict[str, float]:
         return {r["key"]: r["kwh"] for r in self._query("SELECT key, kwh FROM energy_totals")}

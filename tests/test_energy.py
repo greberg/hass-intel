@@ -92,7 +92,7 @@ def test_on_event_reads_raw_ha_events_and_prime():
 def test_discovery_configs():
     sig = load_signatures(SIG_PATH)
     configs = dict(discovery_configs(sig))
-    assert len(configs) == (len(sig.appliances) + len(sig.groups) + 1) * 3 + 3
+    assert len(configs) == (len(sig.appliances) + len(sig.groups) + 1) * 3 + 3 + 1   # + timeline
     hob = configs["homeassistant/sensor/hass_intel_induktionshall_energy/config"]
     assert hob["default_entity_id"] == "sensor.induktionshall_energy" and hob["name"] == "Induktionshäll energi"
     energy = configs["homeassistant/sensor/hass_intel_diskmaskin_energy/config"]
@@ -111,6 +111,11 @@ def test_publishes_only_changes():
     class Fake:
         def __init__(self):
             self.sent = []
+            self.timelines = []
+
+        async def publish_timeline(self, payload):
+            self.timelines.append(payload)
+            return True
 
         async def publish(self, obj_id, values):
             self.sent.append((obj_id, json.dumps(values)))
@@ -124,6 +129,7 @@ def test_publishes_only_changes():
     assert len(svc.publisher.sent) == first                 # nothing changed
     asyncio.run(svc._publish(1000 + 400))
     assert len(svc.publisher.sent) == 2 * first             # periodic refresh after REPUBLISH_S
+    assert len(svc.publisher.timelines) == 2 and svc.publisher.timelines[0]["runs"] == 0
 
 
 def test_check_entities_suggests_close_matches():

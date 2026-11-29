@@ -84,6 +84,7 @@ class Appliance:
     any_combination: bool = False
     group: str | None = None       # e.g. induction hob sections roll up into one sensor
     hint: dict | None = None       # {entity, on: [states], off: [states]} from the appliance itself
+    icon: str | None = None        # mdi icon for dashboards; guessed from the id/name when missing
 
     def hint_factor(self, states: dict[str, str]) -> float:
         """A status sensor on the appliance (e.g. Home Connect operation state) as evidence."""
@@ -182,7 +183,7 @@ def load_signatures(path: str | Path) -> Signatures:
             duration=(float(d.get("min", 60)), float(d.get("typical", 600)), float(d.get("max", 7200))),
             priors=list(a.get("priors") or []), confidence=str(a.get("confidence", "unknown")),
             any_combination=any_comb, group=a.get("group"),
-            hint=_parse_hint(a.get("hint")),
+            hint=_parse_hint(a.get("hint")), icon=a.get("icon"),
         ))
     measured = {str(k): list(v or []) for k, v in (raw.get("measured") or {}).items()}
     groups = {str(k): str(v) for k, v in (raw.get("groups") or {}).items()}
