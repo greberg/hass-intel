@@ -1,10 +1,10 @@
 # Signaturbibliotek för energidisaggregering i hass-intel.
 # Effekter i W. Entitets-ID:n markerade TODO behöver verifieras mot HA.
 
-phases:
-  L1: sensor.currently_l1   # TODO verifiera
-  L2: sensor.currently_l2   # TODO verifiera
-  L3: sensor.currently_l3   # TODO verifiera
+phases:                       # Currently One i elskåpet, bekräftat 29 nov
+  L1: sensor.l1_342d1a79cf58
+  L2: sensor.l2_342d1a79cf58
+  L3: sensor.l3_342d1a79cf58
 
 # Larmet används för priors per larmläge, t.ex. i en apparat:
 #   priors:

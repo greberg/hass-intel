@@ -77,12 +77,12 @@ def test_on_event_reads_raw_ha_events_and_prime():
     svc.monitor.prime(db.entities())
     assert svc.monitor.values["sensor.ftx_power"] == 125
     svc.on_event({"event_type": "state_changed", "time_fired": "2026-11-20T17:00:00+00:00",
-                  "data": {"entity_id": "sensor.currently_l1",
+                  "data": {"entity_id": "sensor.l1_342d1a79cf58",
                            "new_state": {"state": "0.9", "attributes": {"unit_of_measurement": "kW"}}}})
-    assert svc.monitor.values["sensor.currently_l1"] == 900
+    assert svc.monitor.values["sensor.l1_342d1a79cf58"] == 900
     svc.on_event({"event_type": "state_changed", "time_fired": "2026-11-20T17:00:10+00:00",
-                  "data": {"entity_id": "sensor.currently_l1", "new_state": {"state": "unavailable"}}})
-    assert svc.monitor.values["sensor.currently_l1"] == 900          # last good value kept
+                  "data": {"entity_id": "sensor.l1_342d1a79cf58", "new_state": {"state": "unavailable"}}})
+    assert svc.monitor.values["sensor.l1_342d1a79cf58"] == 900          # last good value kept
     svc.on_event({"event_type": "state_changed", "time_fired": "2026-11-20T17:00:10+00:00",
                   "data": {"entity_id": "light.unrelated", "new_state": {"state": "on"}}})
     assert "light.unrelated" not in svc.monitor.values
@@ -129,14 +129,14 @@ def test_publishes_only_changes():
 def test_check_entities_suggests_close_matches():
     sig = load_signatures(SIG_PATH)
     entities = {
-        "sensor.currently_one_l1_power": {"state": "900", "unit": "W"},
-        "sensor.currently_l2": {"state": "700", "unit": "W"},
+        "sensor.l1_342d1a79cf59": {"state": "900", "unit": "W"},
+        "sensor.l2_342d1a79cf58": {"state": "700", "unit": "W"},
         "sensor.ftx_power": {"state": "125", "unit": "W"},
     }
     rows = {r["entity_id"]: r for r in check_entities(sig, entities)}
-    assert rows["sensor.currently_l2"]["found"]
-    assert not rows["sensor.currently_l1"]["found"]
-    assert "sensor.currently_one_l1_power" in rows["sensor.currently_l1"]["suggestions"]
+    assert rows["sensor.l2_342d1a79cf58"]["found"]
+    assert not rows["sensor.l1_342d1a79cf58"]["found"]
+    assert "sensor.l1_342d1a79cf59" in rows["sensor.l1_342d1a79cf58"]["suggestions"]
 
 
 def test_dashboard_energy_card():
@@ -163,10 +163,10 @@ def test_dashboard_energy_card():
 def test_status_reports_missing_phase_data():
     db = Database(":memory:")
     m = EnergyMonitor(load_signatures(SIG_PATH), db, TZ)
-    m.on_state("sensor.currently_l1", T0, "900", "W")
+    m.on_state("sensor.l1_342d1a79cf58", T0, "900", "W")
     line, problems = m.status(T0 + 30)
     assert "L1 1 samples (last 30s ago)" in line and "L2 0 samples (last never)" in line
-    assert any("sensor.currently_l2" in p and "wrong entity id" in p for p in problems)
+    assert any("sensor.l2_342d1a79cf58" in p and "wrong entity id" in p for p in problems)
     assert any(p.startswith("no value yet for measured loads") for p in problems)
     _, later = m.status(T0 + 700)
-    assert any("sensor.currently_l1 (L1) silent for 12 min" in p for p in later)
+    assert any("sensor.l1_342d1a79cf58 (L1) silent for 12 min" in p for p in later)
