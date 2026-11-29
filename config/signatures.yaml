@@ -16,7 +16,7 @@ measured:
   L1:
     - sensor.cirkulationspump_pool_power
     - sensor.ftx_power
-    - sensor.speldator_power                       # testplugg, TODO verifiera
+    # Testpluggen flyttas mellan apparater och hör inte hemma här; den används som facit
   L2:
     - sensor.sparsnas_energy_consumption_momentary # värmepumpen
     - sensor.varmvattenberedare_attefall_power
