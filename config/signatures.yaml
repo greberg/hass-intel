@@ -16,7 +16,8 @@ measured:
   L1:
     - sensor.cirkulationspump_pool_power
     - sensor.ftx_power
-    # Testpluggen flyttas mellan apparater och hör inte hemma här; den används som facit
+    # Testpluggen flyttas mellan apparater och hör inte hemma här; den används som facit.
+    # Speldatorn (90–140 W) är för liten för att modelleras och ligger i grundlasten.
   L2:
     - sensor.sparsnas_energy_consumption_momentary # värmepumpen
     - sensor.varmvattenberedare_attefall_power
@@ -167,3 +168,4 @@ baseline_only:
   - Rack med kameror och PoE (89 W, redan mätt)
   - Server (43 W, redan mätt)
   - Standby och laddare
+  - Speldator (90–140 W, uppmätt med testpluggen; under minsta steg)
