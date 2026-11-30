@@ -182,11 +182,8 @@ Publishing uses MQTT discovery when `INTEL_MQTT_HOST` is set (needs a broker tha
 
 `sensor.hass_intel_energy_timeline` carries today's runs per appliance (state = number of runs). The bundled card draws them on a 00:00–24:00 axis, one row per appliance with its icon. Tap a row for energy today, run time, number of runs, average power and each run, plus a link to the energy sensor's history.
 
-1. Copy the card into HA's `www` folder (run this again after an update), or add `http://<server>:8099/card/hass-intel-timeline-card.js` as the resource URL if HA isn't served over https:
-   ```bash
-   curl -o /path/to/homeassistant/www/hass-intel-timeline-card.js http://localhost:8099/card/hass-intel-timeline-card.js
-   ```
-2. Settings → Dashboards → ⋮ → Resources → add `/local/hass-intel-timeline-card.js` as a JavaScript module.
+1. In HACS: ⋮ → Custom repositories → add `https://github.com/greberg/hass-intel-timeline-card`, type **Dashboard**.
+2. Download **Hass-intel timeline card** and reload the browser. HACS adds the dashboard resource and offers updates.
 3. Add the card:
    ```yaml
    type: custom:hass-intel-timeline-card
@@ -197,7 +194,7 @@ Publishing uses MQTT discovery when `INTEL_MQTT_HOST` is set (needs a broker tha
    show_idle: false            # also list appliances that didn't run
    ```
 
-Icons are guessed from the appliance id and name. Set `icon: mdi:...` on an appliance in the signature file to choose one. The sensor changes every minute, so consider excluding it from the recorder (`recorder: exclude: entities: [sensor.hass_intel_energy_timeline]`).
+Icons are guessed from the appliance id and name. Set `icon: mdi:...` on an appliance in the signature file to choose one. The card is edited in `hass_intel/static/` and published to the HACS repo with `deploy/release-card.sh <version> "notes"`. The sensor changes every minute, so consider excluding it from the recorder (`recorder: exclude: entities: [sensor.hass_intel_energy_timeline]`).
 
 ## Choosing an Ollama model
 
