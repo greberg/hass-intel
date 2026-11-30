@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, tzinfo
 
 from .db import Database
+from .learning import NONE_LABEL
 from .nilm import UNKNOWN, Appliance, Signatures, energy_between
 
 TIMELINE_ENTITY = "sensor.hass_intel_energy_timeline"
@@ -69,21 +70,37 @@ def day_timeline(db: Database, sig: Signatures, tz: tzinfo | None, now: float,
 
     runs: dict[str, list[dict]] = {}
 
-    def add(aid: str, start: float, end: float, watts: float, kwh: float, prob: float, ongoing: bool) -> None:
+    real = {a.id for a in sig.appliances if not a.learned}
+
+    def add(aid: str, start: float, end: float, watts: float, kwh: float, prob: float, ongoing: bool,
+            extra: dict | None = None) -> None:
         if end <= midnight or start >= next_midnight:
             return
         run = {"s": _minutes(start, midnight), "e": _minutes(end, midnight), "w": round(watts),
-               "kwh": round(kwh, 3), "p": round(prob, 2)}
+               "kwh": round(kwh, 3), "p": round(prob, 2), **(extra or {})}
         if ongoing:
             run["on"] = True
-        runs.setdefault(aid, []).append(run)
+        runs.setdefault(aid if aid in real else UNKNOWN, []).append(run)
 
-    for e in db.energy_events(midnight, next_midnight, overlapping=True):
+    events = db.energy_events(midnight, next_midnight, overlapping=True)
+    labels = db.energy_labels(e["id"] for e in events)
+    for e in events:
         end = e["end"] or e["start"]
         kwh = e.get("kwh")
         if kwh is None:  # rows from before 0.4.0 have no energy: step size x duration
             kwh = (e["power"] or 0) * (end - e["start"]) / 3_600_000
-        add(e["best"] or UNKNOWN, e["start"], end, e["power"] or 0, kwh, e["best_prob"] or 0, False)
+        best = e["best"] if e["best"] in real else UNKNOWN   # hidden "other" loads show as unknown
+        extra = {"id": e["id"]}
+        label = labels.get(e["id"])
+        if label is not None:
+            # the user's label wins: shown under that appliance, "was" keeps the model's pick
+            extra["lbl"] = label
+            if label != best and not (label == NONE_LABEL and best == UNKNOWN):
+                extra["was"] = best
+            best, prob = (UNKNOWN if label == NONE_LABEL else label), 1.0
+        else:
+            prob = e["best_prob"] or 0
+        add(best, e["start"], end, e["power"] or 0, kwh, prob, False, extra)
     for load in active or []:
         best, p = load.best
         start = load.event.ts
@@ -91,6 +108,8 @@ def day_timeline(db: Database, sig: Signatures, tz: tzinfo | None, now: float,
 
     appliances = []
     for a in sig.appliances:
+        if a.learned:
+            continue
         appliances.append({
             "id": a.id, "name": a.name, "icon": appliance_icon(a), "group": a.group,
             "kwh": round(daily.get(f"appliance:{a.id}", 0.0), 3),
@@ -108,5 +127,6 @@ def day_timeline(db: Database, sig: Signatures, tz: tzinfo | None, now: float,
     return {
         "date": day, "updated": local.strftime("%H:%M"),
         "runs": sum(len(r) for r in runs.values()),
+        "labelled": len(labels),
         "appliances": appliances, "groups": groups,
     }

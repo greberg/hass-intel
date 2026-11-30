@@ -10,9 +10,14 @@
  *   group: true                                  # one row per group (e.g. induction hob)
  *   show_unknown: false                          # row for loads the model couldn't identify
  *   show_idle: false                             # also list appliances that didn't run
+ *   feedback: true                               # ✓ / ✎ / ✗ per run, to teach the model
+ *
+ * Feedback fires the HA event hass_intel_feedback {event_id, label}; hass-intel stores it and
+ * learns from it (needs an admin user, like any fired event).
  */
 
-const CARD_VERSION = "0.4.0";
+const CARD_VERSION = "0.5.0";
+const NONE_LABEL = "none";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -74,7 +79,7 @@ const STYLE = `
   .runs td { padding: 4px 8px 4px 0; white-space: nowrap; color: var(--primary-text-color); border-top: 1px solid var(--divider-color); }
   .runs td.m { color: var(--secondary-text-color); }
   .runs td.r { text-align: right; }
-  .runs td.sub { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .runs td.sub { max-width: 0; width: 100%; min-width: 2em; overflow: hidden; text-overflow: ellipsis; }
   .more { margin-top: 8px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer;
           color: var(--primary-color); background: none; border: none; padding: 0; font-family: inherit; }
   .axis { grid-column: 2; position: relative; height: 16px; margin-top: 2px; font-size: 10px;
@@ -83,7 +88,21 @@ const STYLE = `
   .axis span:first-child { transform: none; }
   .axis span:last-child { transform: translateX(-100%); }
   .empty { color: var(--secondary-text-color); font-size: 14px; padding: 8px 0 4px; }
-  @media (max-width: 420px) { .runs td.dur { display: none; } .runs td { padding-right: 6px; } }
+  .runs td.fb { text-align: right; padding-right: 0; }
+  .ib { background: none; border: none; padding: 2px; margin: 0; cursor: pointer; border-radius: 50%;
+        color: var(--secondary-text-color); --mdc-icon-size: 16px; line-height: 0; }
+  .ib:hover { color: var(--primary-color); background: var(--secondary-background-color, rgba(127,127,127,.12)); }
+  .lbl { max-width: 96px; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--success-color, #43a047);
+         --mdc-icon-size: 14px; vertical-align: middle; }
+  .lbl.pending { opacity: .6; }
+  .lbl .lt { overflow: hidden; text-overflow: ellipsis; }
+  .runs td.edit { border-top: none; padding: 2px 0 8px; }
+  .editrow { display: flex; gap: 6px; align-items: center; }
+  .runs select { flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px;
+                 border: 1px solid var(--divider-color); background: var(--card-background-color, transparent);
+                 color: var(--primary-text-color); }
+  .err { margin-top: 8px; font-size: 12px; color: var(--error-color, #db4437); }
+  @media (max-width: 420px) { .runs td.r.m { display: none; } .runs td { padding-right: 6px; } }
   @keyframes pulse { 50% { opacity: .55; } }
 `;
 
@@ -92,7 +111,10 @@ class HassIntelTimelineCard extends HTMLElement {
     super();
     this._open = new Set();
     this.attachShadow({ mode: "open" });
+    this._pending = new Map();   // event id -> label sent, until the sensor shows it
+    this._editing = null;
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
   }
 
   static getStubConfig() {
@@ -107,6 +129,7 @@ class HassIntelTimelineCard extends HTMLElement {
       group: true,
       show_unknown: false,
       show_idle: false,
+      feedback: true,
       ...config,
     };
     this._render();
@@ -117,6 +140,7 @@ class HassIntelTimelineCard extends HTMLElement {
     const st = hass.states[this._config?.entity];
     if (st === this._stateObj) return;   // HA replaces the object when the state changes
     this._stateObj = st;
+    this._settlePending();
     this._render();
   }
 
@@ -153,7 +177,7 @@ class HassIntelTimelineCard extends HTMLElement {
     const groups = {};
     for (const a of data.appliances || []) {
       if (a.id === "unknown" && !c.show_unknown) continue;
-      const runs = (a.runs || []).filter(keep).map((r) => ({ ...r, e: r.on && nowMin != null ? Math.max(r.e, nowMin) : r.e, sub: a.name }));
+      const runs = (a.runs || []).filter(keep).map((r) => ({ ...r, e: r.on && nowMin != null ? Math.max(r.e, nowMin) : r.e, sub: a.name, aid: a.id }));
       if (c.group && a.group) {
         const g = data.groups?.[a.group] || { name: a.group, icon: a.icon };
         if (!groups[a.group]) {
@@ -168,6 +192,13 @@ class HassIntelTimelineCard extends HTMLElement {
       }
     }
     for (const r of rows) r.runs.sort((x, y) => x.s - y.s);
+    // "Induktion sektion 1 (platta 1-2)" → "1 (platta 1-2)" inside the Induktionshäll row
+    for (const g of Object.values(groups)) {
+      const words = g.members.map((m) => m.split(" "));
+      let n = 0;
+      while (words.every((w) => w.length > n + 1 && w[n] === words[0][n])) n++;
+      for (const x of g.runs) x.short = n ? x.sub.split(" ").slice(n).join(" ") : x.sub;
+    }
     const shown = rows.filter((r) => r.runs.length || (c.show_idle && r.id !== "unknown"));
     shown.sort((x, y) => (x.runs[0]?.s ?? 1e9) - (y.runs[0]?.s ?? 1e9));
     return shown;
@@ -244,13 +275,14 @@ class HassIntelTimelineCard extends HTMLElement {
     const rows = r.runs
       .map(
         (x) => `<tr>
-          <td>${hhmm(x.s)}–${x.on ? "nu" : hhmm(x.e)}</td>
-          ${multi ? `<td class="m sub" title="${esc(x.sub)}">${esc(x.sub)}</td>` : ""}
-          <td class="m dur">${duration(x.e - x.s)}</td>
+          <td title="${duration(x.e - x.s)}">${hhmm(x.s)}–${x.on ? "nu" : hhmm(x.e)}</td>
+          ${multi ? `<td class="m sub" title="${esc(x.sub)}">${esc(x.short || x.sub)}</td>` : ""}
           <td class="r">${this._num(x.w, 0)} W</td>
           <td class="r">${this._kwh(x.kwh)}</td>
-          <td class="r m">${Math.round((x.p ?? 1) * 100)} %</td>
-        </tr>`
+          <td class="r m">${x.lbl != null || this._pending.has(x.id) ? "" : `${Math.round((x.p ?? 1) * 100)} %`}</td>
+          ${this._config.feedback ? `<td class="fb">${this._feedback(x)}</td>` : ""}
+        </tr>
+        ${this._editing === x.id ? `<tr><td colspan="9" class="edit"><div class="editrow">${this._picker(x)}</div></td></tr>` : ""}`
       )
       .join("");
     return `
@@ -262,11 +294,96 @@ class HassIntelTimelineCard extends HTMLElement {
           ${stat(avgW ? `${this._num(avgW, 0)} W` : "–", "snitteffekt")}
         </div>
         ${rows ? `<div class="runs-wrap"><table class="runs">${rows}</table></div>` : ""}
+        ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}
         <button class="more" data-entity="${esc(r.energyEntity)}"><ha-icon icon="mdi:chart-line" style="--mdc-icon-size:14px"></ha-icon>Historik</button>
       </div>`;
   }
 
+  _names() {
+    const names = { [NONE_LABEL]: "ingen maskin", unknown: "okänd" };
+    for (const a of this._stateObj?.attributes?.appliances || []) names[a.id] = a.name;
+    return names;
+  }
+
+  // ✓ = the model is right, ✎ = it was another appliance, ✗ = not one of the appliances
+  _feedback(x) {
+    if (x.id == null || x.on) return "";
+    const pending = this._pending.get(x.id);
+    const label = pending !== undefined ? pending : x.lbl;
+    const btn = (act, icon, title, extra = "") =>
+      `<button class="ib" data-act="${act}" data-id="${x.id}" ${extra} title="${esc(title)}"><ha-icon icon="${icon}"></ha-icon></button>`;
+    if (label != null) {
+      const names = this._names();
+      const right = label === (x.aid === "unknown" ? NONE_LABEL : x.aid) && !x.was;
+      const text = right ? "rätt" : x.was ? `var ${names[x.was] || x.was}` : names[label] || label;
+      return `<span class="lbl${pending !== undefined ? " pending" : ""}" title="Märkt av dig">
+          <ha-icon icon="${right ? "mdi:check-decagram" : "mdi:pencil-circle"}"></ha-icon><span class="lt">${esc(text)}</span></span>
+        ${btn("clear", "mdi:undo-variant", "Ta bort märkningen")}`;
+    }
+    const confirm = x.aid === "unknown" ? NONE_LABEL : x.aid;
+    return btn("set", "mdi:check", "Rätt", `data-label="${esc(confirm)}"`) +
+      btn("edit", "mdi:pencil-outline", "Det var en annan maskin") +
+      (x.aid === "unknown" ? "" : btn("set", "mdi:close", "Ingen av maskinerna", `data-label="${NONE_LABEL}"`));
+  }
+
+  _picker(x) {
+    const options = (this._stateObj?.attributes?.appliances || [])
+      .filter((a) => a.id !== "unknown" && a.id !== x.aid)
+      .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
+      .join("");
+    return `<select data-id="${x.id}" aria-label="Vilken maskin var det?">
+        <option value="" selected disabled>Vilken maskin var det?</option>${options}
+        <option value="${NONE_LABEL}">Ingen av maskinerna</option>
+      </select>
+      <button class="ib" data-act="cancel" title="Avbryt"><ha-icon icon="mdi:close"></ha-icon></button>`;
+  }
+
+  async _send(eventId, label) {
+    this._pending.set(eventId, label);
+    this._editing = null;
+    this._error = null;
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "fire_event", event_type: "hass_intel_feedback",
+        event_data: { event_id: eventId, label },
+      });
+    } catch (err) {
+      this._pending.delete(eventId);
+      this._error = `Kunde inte skicka märkningen: ${err?.message || err?.code || err}. Kräver en administratör.`;
+      this._render();
+    }
+  }
+
+  // Drop optimistic labels once the sensor carries them (or after two minutes)
+  _settlePending() {
+    if (!this._pending.size) return;
+    const shown = new Map();
+    for (const a of this._stateObj?.attributes?.appliances || [])
+      for (const r of a.runs || []) if (r.id != null) shown.set(r.id, r.lbl ?? null);
+    for (const [id, label] of this._pending) {
+      if (shown.has(id) && shown.get(id) === label) this._pending.delete(id);
+    }
+    clearTimeout(this._pendingTimer);
+    if (this._pending.size) this._pendingTimer = setTimeout(() => { this._pending.clear(); this._render(); }, 120000);
+  }
+
+  _onChange(ev) {
+    const sel = ev.target.closest("select[data-id]");
+    if (sel && sel.value) this._send(Number(sel.dataset.id), sel.value);
+  }
+
   _onClick(ev) {
+    const ib = ev.target.closest("button.ib");
+    if (ib) {
+      const id = Number(ib.dataset.id);
+      const act = ib.dataset.act;
+      if (act === "set") this._send(id, ib.dataset.label);
+      else if (act === "clear") this._send(id, null);
+      else if (act === "edit") { this._editing = id; this._render(); }
+      else if (act === "cancel") { this._editing = null; this._render(); }
+      return;
+    }
     const more = ev.target.closest(".more");
     if (more) {
       const e = new Event("hass-more-info", { bubbles: true, composed: true });

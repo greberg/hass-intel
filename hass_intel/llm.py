@@ -76,6 +76,10 @@ the biggest consumers and when they run, loads that could move to cheaper or nig
 phase imbalance, and suggestions for new signatures or plugs (an unknown recurring load \
 with its power, phase and time of day is a strong hint). Appliance kWh are estimates; say \
 so when confidence is low.
+  energy_model.feedback (when present): the user labelled runs as right or wrong. It \
+holds the model's accuracy per appliance, common confusions, what was learned and \
+recurring loads labelled "not an appliance". Suggest signature changes (power, tolerance, \
+a new appliance for an "other" load, a plug for an often-confused pair) from it.
 - These are heuristics over a limited window; judge whether a pattern is meaningful \
 before acting on it, and say so when evidence is thin.
 

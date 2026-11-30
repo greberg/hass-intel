@@ -85,6 +85,7 @@ class Appliance:
     group: str | None = None       # e.g. induction hob sections roll up into one sensor
     hint: dict | None = None       # {entity, on: [states], off: [states]} from the appliance itself
     icon: str | None = None        # mdi icon for dashboards; guessed from the id/name when missing
+    learned: bool = False          # created from labels ("not a machine"), never published
 
     def hint_factor(self, states: dict[str, str]) -> float:
         """A status sensor on the appliance (e.g. Home Connect operation state) as evidence."""
@@ -112,6 +113,8 @@ class Appliance:
                 lo, hi = p["hours"]
                 if (lo <= hour < hi) if lo <= hi else (hour >= lo or hour < hi):
                     w *= float(p.get("weight", 1))
+            elif "hourly" in p:            # learned from labels: 24 factors
+                w *= float(p["hourly"][hour % 24])
             elif "alarm" in p and alarm is not None and alarm == p["alarm"]:
                 w *= float(p.get("weight", 1))
         return w

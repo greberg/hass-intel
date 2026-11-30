@@ -23,6 +23,7 @@ from pathlib import Path
 from .config import Settings
 from .db import Database
 from .ha_client import HAClient
+from .learning import NONE_LABEL, accuracy, apply_learning, baseline
 from .timeline import TIMELINE_ENTITY, appliance_icon, day_timeline
 from .nilm import (
     MAX_INTEGRATION_GAP_S, UNKNOWN, ClosedLoad, Disaggregator, Signatures, energy_between,
@@ -42,6 +43,8 @@ STATE_TOPIC = "hass_intel/energy/{id}/state"
 TIMELINE_STATE_TOPIC = "hass_intel/energy/timeline/state"
 TIMELINE_ATTR_TOPIC = "hass_intel/energy/timeline/attributes"
 TIMELINE_S = 60
+FEEDBACK_EVENT = "hass_intel_feedback"
+RELEARN_S = 3600
 AVAILABILITY_TOPIC = "hass_intel/energy/status"
 DEVICE = {"identifiers": ["hass_intel_energy"], "name": "Hass-intel energi",
           "manufacturer": "hass-intel", "model": "Energidisaggregering (NILM)"}
@@ -200,6 +203,8 @@ class EnergyMonitor:
         state = self.dis.appliance_state()
         appliances = []
         for a in self.sig.appliances + [None]:
+            if a is not None and a.learned:
+                continue
             aid = a.id if a else UNKNOWN
             st = state.get(aid, {"power": 0.0, "probability": 0.0})
             appliances.append({
@@ -256,8 +261,9 @@ def discovery_configs(sig: Signatures, prefix: str = "homeassistant") -> list[tu
     """MQTT discovery messages: power, probability and energy per appliance, untracked per phase."""
     configs = []
     avail = {"availability_topic": AVAILABILITY_TOPIC, "device": DEVICE}
-    icons = {a.id: appliance_icon(a) for a in sig.appliances}
-    items = [(a.id, a.name) for a in sig.appliances] + list(sig.groups.items()) + [(UNKNOWN, "Okänd last")]
+    real = [a for a in sig.appliances if not a.learned]
+    icons = {a.id: appliance_icon(a) for a in real}
+    items = [(a.id, a.name) for a in real] + list(sig.groups.items()) + [(UNKNOWN, "Okänd last")]
     for aid, name in items:
         state_topic = STATE_TOPIC.format(id=aid)
         for kind, extra in (
@@ -415,6 +421,8 @@ class EnergyService:
         self._mtime = 0.0
         self._published: dict[str, tuple[dict, float]] = {}
         self._timeline: tuple[dict | None, float] = (None, 0.0)
+        self.base: dict[str, dict] = {}
+        self.learning: dict | None = None
         self.error: str | None = None
         self._load()
 
@@ -436,7 +444,9 @@ class EnergyService:
             return
         self._mtime = self.path.stat().st_mtime
         old = self.monitor
+        self.base = baseline(sig)
         self.monitor = EnergyMonitor(sig, self.db, self.tz)
+        self.relearn()
         if old is not None:  # hot reload keeps live values and counters
             self.monitor.values = old.values
             self.monitor.totals = old.totals
@@ -444,9 +454,51 @@ class EnergyService:
         self.error = None
         log.info("Energy model loaded: %d appliances, phases %s", len(sig.appliances), ", ".join(sig.phases))
 
+    def relearn(self) -> None:
+        """Moves the live signatures toward the labelled runs (see learning.py)."""
+        m = self.monitor
+        if m is None:
+            return
+        try:
+            rows = self.db.labelled_energy_events()
+            self.learning = apply_learning(m.sig, self.base, rows, self.tz)
+            m.dis.by_id = {a.id: a for a in m.sig.appliances}
+            if rows:
+                log.info("Energy model learned from %d labels: %d appliances adjusted, %d other loads",
+                         len(rows), len(self.learning["appliances"]), len(self.learning["other_loads"]))
+        except Exception:  # noqa: BLE001 - a bad label must never stop the energy model
+            log.exception("Learning from labels failed")
+
+    def label(self, event_id: int, label: str | None) -> bool:
+        """A label from the timeline card: appliance id, "none", or None to remove it."""
+        m = self.monitor
+        valid = {a.id for a in m.sig.appliances if not a.learned} | {NONE_LABEL}
+        if label is not None and label not in valid:
+            log.warning("Feedback for event %s ignored: unknown label %r", event_id, label)
+            return False
+        if not self.db.set_energy_label(event_id, label):
+            log.warning("Feedback for event %s ignored: no such event", event_id)
+            return False
+        log.info("Energy event %s labelled %s", event_id, label or "(cleared)")
+        self.relearn()
+        self._timeline = (None, 0.0)   # show it in the card right away
+        return True
+
     def on_event(self, ev: dict) -> None:
         """Collector listener: raw HA event, before throttling."""
-        if self.monitor is None or ev.get("event_type") != "state_changed":
+        if self.monitor is None:
+            return
+        if ev.get("event_type") == FEEDBACK_EVENT:
+            data = ev.get("data") or {}
+            try:
+                event_id = int(data.get("event_id"))
+            except (TypeError, ValueError):
+                log.warning("Feedback without a valid event_id: %s", data)
+                return
+            label = data.get("label")
+            self.label(event_id, str(label) if label not in (None, "") else None)
+            return
+        if ev.get("event_type") != "state_changed":
             return
         data = ev.get("data") or {}
         eid = data.get("entity_id")
@@ -476,7 +528,7 @@ class EnergyService:
         self.publisher = self._make_publisher()
         pub_task = asyncio.create_task(self.publisher.run()) if self.publisher else None
         log.info("Energy publishing via %s", type(self.publisher).__name__ if self.publisher else "nothing")
-        last_flush = last_prime = time.monotonic()
+        last_flush = last_prime = last_learn = time.monotonic()
         next_status = time.monotonic() + 120   # first health report after 2 minutes, then every 15
         self.monitor.prime(self.db.entities())
         try:
@@ -491,6 +543,9 @@ class EnergyService:
                         last_flush = mono
                         self.monitor.flush()
                         self._check_reload()
+                    if mono - last_learn >= RELEARN_S:
+                        last_learn = mono
+                        self.relearn()
                     if self.monitor.missing_inputs() and mono - last_prime >= FLUSH_S:
                         last_prime = mono
                         self.monitor.prime(self.db.entities())
@@ -538,6 +593,20 @@ class EnergyService:
 
 
 # -- digest / reporting -----------------------------------------------------------
+
+def feedback_digest(db: Database, sig: Signatures | None, tz: tzinfo | None) -> dict | None:
+    """Accuracy against the user's labels and what was learned from them."""
+    rows = db.labelled_energy_events()
+    if not rows:
+        return None
+    names = {a.id: a.name for a in sig.appliances} if sig else {}
+    out = accuracy(rows, names)
+    if sig is not None:
+        from .learning import copy_signatures
+        live = copy_signatures(sig)
+        out["learned"] = apply_learning(live, baseline(live), rows, tz)
+    return out
+
 
 def energy_digest(db: Database, start: float, end: float, tz: tzinfo, sig: Signatures | None) -> dict | None:
     """Energy per appliance and phase over the period, plus what the model couldn't explain."""
@@ -622,6 +691,22 @@ def energy_digest(db: Database, start: float, end: float, tz: tzinfo, sig: Signa
         "unknown_phase_appliances": phase_discovery,
         "events": len(events),
         "confident_share": round(confident / len(events), 2) if events else None,
+        "feedback": _compact_feedback(feedback_digest(db, sig, tz)),
+    }
+
+
+def _compact_feedback(fb: dict | None) -> dict | None:
+    """The labels part for the LLM digest: accuracy, confusions and what moved most."""
+    if not fb:
+        return None
+    learned = fb.get("learned") or {}
+    return {
+        "labels": fb["labels"], "accuracy": fb["accuracy"],
+        "per_appliance": [{k: a[k] for k in ("id", "labelled", "precision", "recall")} for a in fb["appliances"][:8]],
+        "confusions": fb["confusions"][:5],
+        "learned": {aid: {"n": v["n"], "power": v["power"], "tolerance_pct": v["tolerance_pct"],
+                          "typical_min": v["typical_min"]} for aid, v in (learned.get("appliances") or {}).items()},
+        "other_loads": learned.get("other_loads") or [],
     }
 
 

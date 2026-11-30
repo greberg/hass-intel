@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 # Internal housekeeping events that say nothing about the house
 IGNORED_EVENT_TYPES = {
+    "hass_intel_feedback",   # labels from the timeline card, handled by the energy service
     "service_registered", "service_removed", "component_loaded", "panels_updated",
     "themes_updated", "lovelace_updated", "recorder_5min_statistics_generated",
     "recorder_hourly_statistics_generated", "entity_registry_updated", "device_registry_updated",

@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS energy_events (
 );
 CREATE INDEX IF NOT EXISTS idx_energy_events_start ON energy_events(start);
 
+CREATE TABLE IF NOT EXISTS energy_labels (
+    event_id   INTEGER PRIMARY KEY,
+    label      TEXT NOT NULL,          -- appliance id, or "none" (not one of the appliances)
+    ts         REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS energy_daily (
     day TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -275,7 +281,9 @@ class Database:
         self._exec("DELETE FROM ha_log WHERE last_ts < ?", (before,))
         day = time.strftime("%Y-%m-%d", time.gmtime(before))
         self._exec("DELETE FROM entity_updates WHERE day < ?", (day,))
-        self._exec("DELETE FROM energy_events WHERE start < ?", (before,))
+        # labelled events are training data for the energy model and are kept
+        self._exec("DELETE FROM energy_events WHERE start < ? AND id NOT IN (SELECT event_id FROM energy_labels)",
+                   (before,))
         # energy_daily is tiny and is kept for year-over-year comparisons
         return cur.rowcount
 
@@ -487,6 +495,32 @@ class Database:
             "SELECT key, SUM(kwh) AS kwh FROM energy_daily WHERE day >= ? GROUP BY key", (since_day,)
         )
         return {r["key"]: r["kwh"] for r in rows}
+
+    def set_energy_label(self, event_id: int, label: str | None) -> bool:
+        """Label an energy event (None removes the label). False when the event doesn't exist."""
+        if not self._query("SELECT 1 FROM energy_events WHERE id = ?", (event_id,)):
+            return False
+        if label is None:
+            self._exec("DELETE FROM energy_labels WHERE event_id = ?", (event_id,))
+        else:
+            self._exec("INSERT INTO energy_labels(event_id, label, ts) VALUES(?,?,?) "
+                       "ON CONFLICT(event_id) DO UPDATE SET label = excluded.label, ts = excluded.ts",
+                       (event_id, label, time.time()))
+        return True
+
+    def energy_labels(self, event_ids: Iterable[int] | None = None) -> dict[int, str]:
+        rows = self._query("SELECT event_id, label FROM energy_labels")
+        wanted = set(event_ids) if event_ids is not None else None
+        return {r["event_id"]: r["label"] for r in rows if wanted is None or r["event_id"] in wanted}
+
+    def labelled_energy_events(self) -> list[dict]:
+        rows = self._query(
+            "SELECT e.*, l.label AS label, l.ts AS label_ts FROM energy_events e "
+            "JOIN energy_labels l ON l.event_id = e.id ORDER BY e.start")
+        for r in rows:
+            for k in ("phases", "deltas", "probs"):
+                r[k] = json.loads(r[k]) if r[k] else None
+        return rows
 
     def energy_day(self, day: str) -> dict[str, float]:
         return {r["key"]: r["kwh"] for r in self._query("SELECT key, kwh FROM energy_daily WHERE day = ?", (day,))}

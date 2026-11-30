@@ -5,7 +5,7 @@
     python -m hass_intel digest         # print the statistics digest (no LLM call)
     python -m hass_intel automations    # automations, the entities they control, errors
     python -m hass_intel cleanup        # orphaned / dead / unused / noisy entities
-    python -m hass_intel energy [check|events]  # energy model status, events, entity check
+    python -m hass_intel energy [check|events|accuracy|label]  # energy model status, events, labels
     python -m hass_intel backfill       # import history from the HA logbook
     python -m hass_intel simulate       # fill a database with synthetic events
     python -m hass_intel web            # dashboard only
@@ -220,13 +220,34 @@ def cmd_energy(settings: Settings, db: Database, args) -> None:
         return
     end = time.time()
     start = end - (args.days or settings.lookback_days) * DAY
+    if args.action == "accuracy":
+        from .energy import feedback_digest
+        from .learning import render_learning
+        fb = feedback_digest(db, sig, tz) or {"labels": 0}
+        print(render_learning(fb, fb.get("learned")))
+        return
+    if args.action == "label":
+        from .learning import NONE_LABEL
+        if len(args.values) not in (1, 2):
+            sys.exit("usage: energy label <event id> [<appliance id>|none]   (no label: remove it)")
+        label = args.values[1] if len(args.values) == 2 else None
+        valid = {a.id for a in sig.appliances} | {NONE_LABEL}
+        if label is not None and label not in valid:
+            sys.exit(f"Unknown label {label!r}. Use one of: {', '.join(sorted(valid))}")
+        if not db.set_energy_label(int(args.values[0]), label):
+            sys.exit(f"No energy event with id {args.values[0]}")
+        print(f"Event {args.values[0]} labelled {label or '(removed)'}; the running service learns from it within an hour.")
+        return
     if args.action == "events":
-        for e in reversed(db.energy_events(start, end, limit=args.limit)):
+        events = list(reversed(db.energy_events(start, end, limit=args.limit)))
+        labels = db.energy_labels(e["id"] for e in events)
+        for e in events:
             when = datetime.fromtimestamp(e["start"], tz).strftime("%m-%d %H:%M")
             mins = round((e["end"] - e["start"]) / 60) if e.get("end") else "?"
             cands = ", ".join(f"{k} {int(v * 100)}%" for k, v in list((e["probs"] or {}).items())[:3])
-            print(f"{when}  {'+'.join(e['phases']):<9} {round(e['power']):>5} W  {mins:>4} min  "
-                  f"{cands}  [{e['reason']}]")
+            lbl = f"  ← märkt: {labels[e['id']]}" if e["id"] in labels else ""
+            print(f"#{e['id']:<6} {when}  {'+'.join(e['phases']):<9} {round(e['power']):>5} W  {mins:>4} min  "
+                  f"{cands}  [{e['reason']}]{lbl}")
         return
     print(render_energy(energy_digest(db, start, end, tz, sig)) or "No energy data yet.")
 
@@ -263,8 +284,9 @@ def main() -> None:
     p.add_argument("--refresh", action="store_true", help="re-sync entities and references from HA first")
     p.add_argument("--only", help="comma-separated: orphaned,dead,dead_devices,noisy,unused")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("energy", help="energy model: summary, events, or check entity ids")
-    p.add_argument("action", nargs="?", default="summary", choices=["summary", "events", "check"])
+    p = sub.add_parser("energy", help="energy model: summary, events, check, accuracy or label")
+    p.add_argument("action", nargs="?", default="summary", choices=["summary", "events", "check", "accuracy", "label"])
+    p.add_argument("values", nargs="*", help="for label: <event id> [<appliance id>|none]")
     p.add_argument("--days", type=int)
     p.add_argument("--limit", type=int, default=50)
     p = sub.add_parser("backfill", help="import history from the HA logbook")

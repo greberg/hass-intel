@@ -192,7 +192,27 @@ Publishing uses MQTT discovery when `INTEL_MQTT_HOST` is set (needs a broker tha
    group: true                 # one row per group, e.g. the induction hob
    show_unknown: false         # row for loads the model couldn't identify
    show_idle: false            # also list appliances that didn't run
+   feedback: true              # ✓ / ✎ / ✗ per run, to teach the model
    ```
+
+#### Teaching the model
+
+Each run in an open row has three buttons: ✓ (right), ✎ (it was another appliance; pick it from the list) and ✗ (not one of the appliances). The card fires the HA event `hass_intel_feedback` (`{event_id, label}`; firing events needs an admin user), and hass-intel stores the label and learns from it right away:
+
+- The signature file is the starting point and counts as 5 observations, so 10 labels move a value about two thirds of the way.
+- Per appliance it learns the real power and its spread (the tolerance, not for modulating loads), the typical duration, and from 6 labels a time-of-day profile.
+- Three or more ✗ labels with the same phases and similar power become a hidden appliance ("Annan last 1150 W L1"), so that load stops being claimed by a real one.
+- Labelled events are kept when old events are pruned. A label can be undone in the card; learning always starts from the signature file again.
+
+Labels change future decisions and the card, not energy already booked (the energy sensors only count up).
+
+```bash
+docker compose exec hass-intel python -m hass_intel energy accuracy        # accuracy per appliance, confusions, what was learned
+docker compose exec hass-intel python -m hass_intel energy events          # recent loads with their id and label
+docker compose exec hass-intel python -m hass_intel energy label 1234 mikro_ugn   # label from the command line (none = not an appliance)
+```
+
+The daily analysis gets the same numbers (`energy_model.feedback`) and can suggest signature changes from them.
 
 Icons are guessed from the appliance id and name. Set `icon: mdi:...` on an appliance in the signature file to choose one. The card is edited in `hass_intel/static/` and published to the HACS repo with `deploy/release-card.sh <version> "notes"`. The sensor changes every minute, so consider excluding it from the recorder (`recorder: exclude: entities: [sensor.hass_intel_energy_timeline]`).
 
